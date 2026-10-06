@@ -1,0 +1,169 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { build } from 'esbuild';
+import { JSDOM } from 'jsdom';
+const bundle = await build({entryPoints:['tests/game-entry.tsx'], bundle:true, format:'iife', platform:'browser', jsx:'automatic', write:false, define:{'process.env.NODE_ENV':'"production"','process.env.NEXT_PUBLIC_BASE_PATH':'""'}});
+const tick = () => new Promise(r => setTimeout(r, 25));
+async function app(t, search='') {
+ const dom = new JSDOM('<div id="root"></div>', {url:'https://chess.test/'+search,runScripts:'dangerously',pretendToBeVisual:true});
+ t.after(()=>dom.window.close());
+ const w=dom.window; w.localStorage.setItem('locale','zh'); w.MessageChannel=undefined;
+ const commands=[]; let worker; let copied='';
+ w.Worker=class { constructor(){worker={emit:data=>this.emit(data)};} postMessage(cmd){commands.push(cmd); if(cmd==='uci')setTimeout(()=>this.emit('uciok'),0); if(cmd==='isready')setTimeout(()=>this.emit('readyok'),0);} emit(data){this.onmessage?.({data});} terminate(){} };
+ Object.defineProperty(w.navigator,'clipboard',{value:{writeText:async text=>{copied=text;}}});
+ w.eval(bundle.outputFiles[0].text);
+ for(let i=0;i<100 && !w.document.querySelector('.engine-pill[data-state="ready"]');i++)await tick();
+ const d=w.document;
+ const click=async selector=>{const el=d.querySelector(selector);assert.ok(el,selector);el.click();await tick();};
+ const count=()=>d.querySelectorAll('.move-list li').length;
+ const goCount=()=>commands.filter(x=>x.startsWith('go ')).length;
+ const move=async(a,b)=>{await click(`[data-square="${a}"]`);await click(`[data-square="${b}"]`);};
+ const reply=async(uci,cp=40)=>{worker.emit(`info depth 12 score cp ${cp}`);worker.emit('bestmove '+uci);await tick();};
+ return {w,d,click,count,goCount,move,reply,commands,copied:()=>copied};
+}
+
+test('manual play: no automatic moves; one click per AI ply for either side; undo/redo each move',async t=>{
+ const a=await app(t); await a.click('.setup-config .start-button'); await new Promise(r=>setTimeout(r,220));
+ assert.equal(a.goCount(),0); assert.equal(a.count(),0);
+ await a.click('.ai-step-button'); await a.click('.ai-step-button'); assert.equal(a.goCount(),1);
+ await a.reply('e2e4'); assert.equal(a.count(),1); assert.equal(a.goCount(),1);
+ await a.click('.ai-step-button'); await a.reply('e7e5',100); assert.equal(a.count(),2); assert.equal(a.goCount(),2);
+ assert.match(a.d.querySelector('.evaluation-card').textContent,/白方略微劣势|白方小幅劣势|白方.*-1.0/);
+ await a.click('.undo-button'); assert.equal(a.count(),1); assert.equal(a.goCount(),2);
+ await a.click('.undo-button'); assert.equal(a.count(),0);
+ await a.click('.redo-button'); assert.equal(a.count(),1);
+ await a.click('.redo-button'); assert.equal(a.count(),2); assert.equal(a.goCount(),2);
+ await a.move('g1','f3'); await a.move('b8','c6'); assert.equal(a.count(),4); assert.equal(a.goCount(),2);
+ await a.click('.undo-button'); await a.move('d7','d6'); assert.equal(a.d.querySelector('.redo-button').disabled,true);
+});
+
+test('cancelled search cannot move after undo or review, and another search waits for cancellation',async t=>{
+ const a=await app(t);await a.click('.setup-config .start-button');await a.move('e2','e4');
+ await a.click('.ai-step-button');await a.click('.undo-button');assert.equal(a.count(),0);
+ await a.click('.ai-step-button');assert.equal(a.goCount(),1);
+ await a.reply('e7e5');assert.equal(a.count(),0);
+ await a.click('.ai-step-button');await a.reply('d2d4');assert.equal(a.count(),1);
+ await a.click('.ai-step-button');await a.click('.review-button');await a.reply('d7d5');assert.equal(a.count(),1);
+ assert.equal(a.d.querySelector('.ai-step-button').disabled,true);
+});
+
+test('share is in the board toolbar, restores without auto-play and allows undo from first shared move',async t=>{
+ const a=await app(t);assert.ok(a.d.querySelector('.board-column .share-board-button'));
+ await a.click('.setup-config .start-button');await a.move('e2','e4');await a.click('.share-board-button');
+ const url=new URL(a.copied());assert.equal(url.searchParams.get('m'),'e2e4');assert.ok(a.d.querySelector('.share-link-result input').value.includes('fen='));
+ const b=await app(t,url.search);assert.equal(b.count(),1);assert.equal(b.goCount(),0);
+ await b.click('.undo-button');assert.equal(b.count(),0);await b.click('.redo-button');assert.equal(b.count(),1);assert.equal(b.goCount(),0);
+});
+
+test('partial castling rights and FEN counters survive sharing and historical review',async t=>{
+ const fen='r3k2r/8/8/8/8/8/8/R3K2R b Kq - 7 21';
+ const a=await app(t,'?'+new URLSearchParams({fen,m:'e8d8',w:'b'}));
+ await a.click('.share-board-button');assert.equal(new URL(a.copied()).searchParams.get('fen'),fen);
+ await a.click('.review-button');assert.equal(a.d.querySelector('.ai-step-button').disabled,true);
+ await a.click('.undo-button');await a.click('.ai-step-button');assert.ok(a.commands.includes('position fen '+fen));
+});
+
+test('AI mating move can be undone and restored without another search',async t=>{
+ const fen='7k/8/5KQ1/8/8/8/8/8 w - - 0 1';
+ const a=await app(t,'?'+new URLSearchParams({fen}));await a.click('.ai-step-button');await a.reply('g6g7');
+ assert.equal(a.d.querySelector('main').dataset.phase,'over');
+ await a.click('.undo-button');assert.equal(a.d.querySelector('main').dataset.phase,'playing');assert.equal(a.count(),0);
+ await a.click('.redo-button');assert.equal(a.d.querySelector('main').dataset.phase,'over');assert.equal(a.goCount(),1);
+});
+
+test('setup edits mark shared layout stale; selection and flipping do not; sharing again refreshes it', async t => {
+ const a=await app(t); await a.click('.share-board-button'); const old=a.copied();
+ await a.click('[data-square="e2"]');
+ assert.ok(a.d.querySelector('.share-link-result input'));
+ await a.click('.flip-board-button');
+ assert.ok(a.d.querySelector('.share-link-result input'));
+ await a.click('[data-square="e4"]');
+ assert.match(a.d.querySelector('.share-link-result [role="status"]').textContent,/已过期/);
+ assert.equal(a.d.querySelector('.share-link-result input'),null);
+ await a.click('.share-board-button');assert.notEqual(a.copied(),old);
+ assert.ok(a.d.querySelector('.share-link-result input'));assert.equal(a.d.querySelector('.share-link-result.expired'),null);
+ await a.click('input[name="turn"]:not(:checked)');
+ assert.ok(a.d.querySelector('.share-link-result.expired'));
+});
+
+test('playing invalidates a link, review leaves it valid, undo restores the matching shared state', async t => {
+ const a=await app(t);await a.click('.setup-config .start-button');await a.move('e2','e4');await a.click('.share-board-button');
+ await a.click('.review-button');assert.ok(a.d.querySelector('.share-link-result input'));
+ await a.click('.review-button:last-child');
+ await a.click('.ai-step-button');await a.reply('e7e5');assert.ok(a.d.querySelector('.share-link-result.expired'));
+ await a.click('.undo-button');assert.ok(a.d.querySelector('.share-link-result input'));
+ await a.click('.redo-button');assert.ok(a.d.querySelector('.share-link-result.expired'));
+});
+
+test('return to live exits historical review in one click without changing the game', async t => {
+ const a=await app(t);await a.click('.setup-config .start-button');await a.move('e2','e4');await a.move('e7','e5');
+ await a.click('.review-button');await a.click('.review-button');
+ assert.ok(a.d.querySelector('.review-banner'));assert.equal(a.d.querySelector('.ai-step-button').disabled,true);
+ await a.click('.review-banner button');assert.equal(a.count(),2);
+ assert.equal(a.d.querySelector('.review-banner'),null);assert.equal(a.d.querySelector('.ai-step-button').disabled,false);
+ assert.match(a.d.querySelector('.ai-step-button').textContent,/白方/);
+});
+
+
+test('address bar follows moves and undo/redo without sharing or adding history entries', async t => {
+ const a=await app(t);const length=a.w.history.length;
+ await a.click('.setup-config .start-button');await a.move('e2','e4');
+ assert.equal(new URL(a.w.location.href).searchParams.get('m'),'e2e4');
+ await a.click('.ai-step-button');await a.reply('e7e5');
+ const current=a.w.location.href;
+ assert.equal(new URL(current).searchParams.get('m'),'e2e4,e7e5');
+ await a.click('.review-button');assert.equal(a.w.location.href,current);
+ await a.click('.undo-button');assert.equal(new URL(a.w.location.href).searchParams.get('m'),'e2e4');
+ await a.click('.redo-button');assert.equal(a.w.location.href,current);
+ assert.equal(a.w.history.length,length);assert.equal(a.copied(),'');
+ const b=await app(t,new URL(current).search);assert.equal(b.count(),2);assert.equal(b.goCount(),0);
+ assert.equal(b.w.location.search,new URL(current).search);
+});
+
+test('address bar follows setup edits and removes stale parameters for invalid layouts', async t => {
+ const a=await app(t);const original=a.w.location.href;
+ await a.move('e2','e4');assert.notEqual(a.w.location.href,original);
+ assert.ok(new URL(a.w.location.href).searchParams.get('fen').includes('4P3'));
+ await a.click('.setup-presets .ghost-button');
+ assert.equal(a.d.querySelector('.share-board-button').disabled,true);
+ assert.equal(new URL(a.w.location.href).searchParams.has('fen'),false);
+});
+
+test('automatic replies play only the opposite side and stop when switched off', async t => {
+ const a=await app(t);await a.click('.setup-config .start-button');
+ await a.click('.auto-reply-toggle input');assert.equal(a.goCount(),0);
+ await a.move('e2','e4');assert.equal(a.goCount(),1);
+ await a.reply('e7e5');assert.equal(a.count(),2);assert.equal(a.goCount(),1);
+ await a.move('g1','f3');assert.equal(a.goCount(),2);
+ await a.click('.auto-reply-toggle input');await a.reply('b8c6');
+ assert.equal(a.count(),3);assert.equal(a.goCount(),2);
+ await a.click('.ai-step-button');await a.reply('b8c6');assert.equal(a.count(),4);
+});
+
+test('playing black lets AI open as white; undo pauses automatic replies', async t => {
+ const a=await app(t);await a.click('.setup-config .start-button');
+ const side=a.d.querySelector('.auto-reply-controls select');side.value='b';side.dispatchEvent(new a.w.Event('change',{bubbles:true}));await tick();
+ await a.click('.auto-reply-toggle input');assert.equal(a.goCount(),1);
+ await a.reply('e2e4');assert.equal(a.goCount(),1);
+ await a.move('e7','e5');assert.equal(a.goCount(),2);
+ await a.reply('g1f3');assert.equal(a.count(),3);
+ await a.click('.undo-button');assert.equal(a.count(),2);assert.equal(a.goCount(),2);
+ assert.equal(a.d.querySelector('.auto-reply-toggle input').checked,false);
+ await a.click('.redo-button');assert.equal(a.count(),3);assert.equal(a.goCount(),2);
+});
+
+test('review cancels an automatic reply and returning live does not restart it', async t => {
+ const a=await app(t);await a.click('.setup-config .start-button');await a.click('.auto-reply-toggle input');
+ await a.move('e2','e4');assert.equal(a.goCount(),1);
+ await a.click('.review-button');await a.reply('e7e5');assert.equal(a.count(),1);
+ assert.equal(a.d.querySelector('.auto-reply-toggle input').checked,false);
+ await a.click('.review-banner button');assert.equal(a.goCount(),1);
+});
+
+test('win chances precede collapsed material and stay outside a disclosure', async t => {
+ const a=await app(t);const insights=a.d.querySelector('.board-insights');
+ assert.equal(insights.tagName,'SECTION');
+ const dashboard=insights.querySelector('.position-dashboard');
+ assert.ok(dashboard.querySelector('.win-chance').compareDocumentPosition(dashboard.querySelector('.material-details')) & a.w.Node.DOCUMENT_POSITION_FOLLOWING);
+ assert.equal(dashboard.querySelector('.material-details').open,false);
+});

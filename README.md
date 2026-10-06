@@ -57,6 +57,12 @@ Undo rolls back a full turn (your move plus the engine's reply) and redo replays
 
 [Usage guide](./docs/en/usage.md#change-the-course-of-the-game) · [Feature design](./docs/en/features/move-history-controls.md)
 
+### Shareable Game Links
+
+One click encodes the whole game (starting position + every move played + designated winner) into URL parameters and copies the link. Whoever opens it gets this exact game restored — they can continue, undo, or review, fully client-side with no server involved. In setup mode you can share the current arrangement directly; the game starts on open.
+
+[Usage guide](./docs/en/usage.md#share-a-game) · [Feature design](./docs/en/features/share-link.md)
+
 ### Position Insights
 
 A live dashboard shows material balance for both sides and a win-chance bar that switches sources transparently: material-based estimate during setup, Stockfish's evaluation during play, exact result once the game ends, or the reviewed ply in review mode.
@@ -105,6 +111,7 @@ For development internals see [Development Guide](./docs/en/development.md).
 3. **Start analysis** — when validation passes, the engine locks your chosen side.
 4. **Play** — move your side by clicking a piece then a highlighted square; the engine answers automatically.
 5. **Course-correct** — undo/redo turns, step through the game in review mode, or go back to setup (from the original or current position).
+6. **Share** — press *Share game* to copy a link; anyone opening it continues or undoes from your current position.
 
 The full walkthrough with edge cases lives in the [Usage Guide](./docs/en/usage.md); answers to common questions in the [FAQ](./docs/en/faq.md).
 

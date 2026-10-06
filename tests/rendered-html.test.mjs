@@ -162,7 +162,7 @@ test("ships the browser engine and removes starter assets", async () => {
   assert.match(css, /\.board-preset-bar \.setup-presets > button\s*\{[\s\S]*?height:\s*42px/);
   assert.match(html, /双方子力与胜率/);
   assert.match(page, /t\("chance.engine"\)/);
-  assert.match(html, /子力与胜算/);
+  assert.match(html, /胜率估计/);
   assert.match(page, /const materialDelta = useMemo/);
   assert.match(page, /b: whiteLead === 0 \? 0 : -whiteLead/);
   assert.match(positionDashboardSrc, /t\("dash.materialDelta", \{ value: formatMaterialDelta\(materialDelta\[color\]\) \}\)/);
@@ -221,7 +221,9 @@ test("ships the browser engine and removes starter assets", async () => {
   assert.match(page, /coach-open/);
   assert.match(css, /\.config-summary-bar\s*\{\s*display:\s*none/);
   assert.match(css, /\.coach-panel\[data-mode="pane"\]\.open/);
-  assert.match(css, /height:\s*clamp\(230px,\s*33dvh,\s*340px\)/);
+  // 棋盘高度必须是 230–340px 的 clamp；现在经由 --board-user-height 变量
+  // （滑杆值）注入，clamp 是其回退默认值，两种写法都算满足
+  assert.match(css, /clamp\(230px,\s*33dvh,\s*340px\)/);
   assert.match(page, /className="board-resize"/);
   assert.match(css, /@media \(max-width: 680px\) and \(min-height: 500px\)/);
   assert.match(chessBoardSrc, /application\/board-square/);
@@ -276,7 +278,9 @@ test("mobile layout stays within viewport and keeps touch targets usable", async
   assert.match(mobile, /\.turn-options\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2/);
 
   // Winner + turn still render two clear options each.
-  assert.match(page, /name="winner"[\s\S]*?name="winner"/);
+  assert.doesNotMatch(page, /name="winner"/);
+  assert.match(page, /className="board-primary-actions"/);
+  assert.match(page, /t\("action.aiStepFor",/);
   assert.match(page, /name="turn"[\s\S]*?name="turn"/);
 
   // AI think-time range, legality validation, and start button remain present.

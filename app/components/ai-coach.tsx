@@ -12,6 +12,7 @@ import {
   loadCoachSettings,
   saveCoachSettings,
   type CoachSettings,
+  type ReasoningMode,
 } from "../lib/coach-config";
 import {
   buildSystemPrompt,
@@ -22,6 +23,7 @@ import {
   chatCompletion,
   chatCompletionStream,
   CoachError,
+  requiresThinking,
   type ChatMessage,
 } from "../lib/coach-client";
 import { CoachMarkdown } from "./coach-markdown";
@@ -35,6 +37,7 @@ type CoachThreadMessage = {
   thinkMs?: number;
   // engine 自动简评的回复，样式上带 ♟ 标记
   kind?: "brief";
+  context?: { ply: number; move: string };
 };
 
 // 流式进行中的一条回复：reasoning/content 增量累积，startedAt 用于计时
@@ -94,13 +97,22 @@ export function AiCoach({
   open,
   docked,
   onClose,
+  onOpen,
+  width = 380,
+  onWidthChange,
 }: {
   snapshot: CoachSnapshot;
   open: boolean;
   docked: boolean;
   onClose: () => void;
+  onOpen?: () => void;
+  width?: number;
+  onWidthChange?: (width: number) => void;
 }) {
   const { t } = useI18n();
+  const [focused, setFocused] = useState(false);
+  const [stopped, setStopped] = useState(false);
+  const [activeContext, setActiveContext] = useState<{ ply: number; move: string } | null>(null);
   const [view, setView] = useState<"chat" | "settings">("chat");
   // 惰性读取 localStorage：面板初始关闭，设置不影响首屏 SSR 输出，无水合风险
   const [settings, setSettings] = useState<CoachSettings>(() => loadCoachSettings());
@@ -122,9 +134,14 @@ export function AiCoach({
   const [storageWarning, setStorageWarning] = useState(false);
   const panelRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
   const baseUrlInputRef = useRef<HTMLInputElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const activeModeRef = useRef<"ask" | "brief" | null>(null);
+  const briefGenerationRef = useRef(0);
+  const requestGenerationRef = useRef(0);
+  const retryRef = useRef<(() => Promise<void>) | null>(null);
   // 发送与自动简评都读 ref，避免闭包里的过期局面/配置
   const snapshotRef = useRef(snapshot);
   const settingsRef = useRef(settings);
@@ -157,8 +174,25 @@ export function AiCoach({
   // 移动端推演态：教练不再全屏遮挡，而是常驻为棋盘下方的聊天面板——
   // 面板占满剩余高度、消息区内部滚动，棋盘高度固定不随对话行数变化。
   // 布局阶段仍走抽屉形态。
-  const mobileNarrow = useMediaQuery("(max-width: 680px)");
+  const mobileNarrow = useMediaQuery("(max-width: 1023px), (max-width: 1239px) and (orientation: portrait)");
   const paneMode = mobileNarrow && !docked && snapshot.phase !== "setup";
+
+  useEffect(() => {
+    if (!focused || !open || !paneMode) return;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const viewport = window.visualViewport;
+    const sync = () => {
+      const panel = panelRef.current;
+      if (!panel) return;
+      panel.style.setProperty("--chat-height", `${viewport?.height ?? window.innerHeight}px`);
+      panel.style.setProperty("--chat-top", `${viewport?.offsetTop ?? 0}px`);
+    };
+    sync();
+    viewport?.addEventListener("resize", sync);
+    viewport?.addEventListener("scroll", sync);
+    return () => { document.body.style.overflow = originalOverflow; viewport?.removeEventListener("resize", sync); viewport?.removeEventListener("scroll", sync); };
+  }, [focused, open, paneMode]);
 
   // 面板打开：焦点移入对话输入框（移动端聊天面板打开时不自动聚焦，避免键盘顶起半屏）
   useEffect(() => {
@@ -170,13 +204,13 @@ export function AiCoach({
   useEffect(() => {
     if (!open || docked) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") { if (focused) setFocused(false); else onClose(); }
     };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
     };
-  }, [open, docked, onClose]);
+  }, [open, docked, onClose, focused]);
 
   // 停靠形态：面板高度 = 视口底边 - 面板顶边；未滚动时输入框也完整可见，
   // 向下滚动面板被 sticky 钉住后自动长到全高
@@ -223,10 +257,16 @@ export function AiCoach({
       payload: ChatMessage[],
       question: string,
       mode: "ask" | "brief",
-    ) => {
+      context: { ply: number; move: string },
+      retry = false,
+    ): Promise<void> => {
       const controller = new AbortController();
       abortRef.current = controller;
+      activeModeRef.current = mode;
       setError(null);
+      setStopped(false);
+      setActiveContext(context);
+      retryRef.current = null;
       activeRef.current += 1;
       setLoading(true);
       // 计时用闭包局部变量：正文首个增量到达时冻结思考时长
@@ -238,7 +278,7 @@ export function AiCoach({
         startedAt,
         reasoningEndedAt: null,
       });
-      if (mode === "ask") {
+      if (mode === "ask" && !retry) {
         // 对话气泡显示用户原始提问；完整上下文只进请求 payload
         setMessages((current) => [...current, { role: "user", content: question }]);
       }
@@ -266,6 +306,7 @@ export function AiCoach({
       // 思考耗尽输出额度（正文为空）时加大额度自动重试一次；
       // 仍无正文才报错——绝不把思考过程当回答展示。
       let reply = await attempt(mode === "brief" ? 1024 : undefined);
+      if (controller.signal.aborted) return;
       if (!reply.content && reply.reasoning) {
         setStream({
           reasoning: "",
@@ -275,6 +316,7 @@ export function AiCoach({
         });
         reply = await attempt(mode === "brief" ? 4096 : 8192);
       }
+      if (controller.signal.aborted) return;
       const content = reply.content;
       if (!content) {
         throw reply.reasoning
@@ -294,17 +336,22 @@ export function AiCoach({
             reasoning,
             thinkMs,
             kind: mode === "brief" ? "brief" : undefined,
+            context,
           },
         ]);
       } catch (caught) {
         if (caught instanceof Error && caught.name === "AbortError") return;
+        retryRef.current = () => runRequest(settings, payload, question, mode, context, true);
         if (caught instanceof CoachError) {
           setError({ key: caught.key, detail: caught.detail });
         } else {
           setError({ key: "coach.error.badResponse" });
         }
       } finally {
-        if (abortRef.current === controller) abortRef.current = null;
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          activeModeRef.current = null;
+        }
         activeRef.current -= 1;
         if (activeRef.current === 0) setLoading(false);
         setStream(null);
@@ -328,8 +375,15 @@ export function AiCoach({
       ...history,
       { role: "user", content: buildUserMessage(snap, trimmed, mode) },
     ];
+    if (mode === "brief") briefGenerationRef.current += 1;
+    const briefGeneration = briefGenerationRef.current;
+    const requestGeneration = requestGenerationRef.current;
     queueRef.current = queueRef.current
-      .then(() => runRequest(currentSettings, payload, trimmed, mode))
+      .then(() => {
+        if (requestGeneration !== requestGenerationRef.current) return;
+        if (mode === "brief" && (!settingsRef.current.autoBrief || briefGeneration !== briefGenerationRef.current)) return;
+        return runRequest(currentSettings, payload, trimmed, mode, { ply: snap.viewedPly, move: snap.lastMoveSan ?? "—" });
+      })
       .catch(() => {});
   }, [runRequest]);
 
@@ -354,7 +408,27 @@ export function AiCoach({
     send("", "brief");
   }, [settings.autoBrief, configured, snapshot, send]);
 
+  const toggleAutoBrief = (enabled: boolean) => {
+    const next = { ...settingsRef.current, autoBrief: enabled };
+    settingsRef.current = next;
+    setSettings(next);
+    setDraft((current) => ({ ...current, autoBrief: enabled }));
+    setStorageWarning(!saveCoachSettings(next));
+    briefGenerationRef.current += 1;
+    briefPlyRef.current = snapshotRef.current.totalPlies;
+    briefAlignedRef.current = true;
+    if (!enabled && activeModeRef.current === "brief") abortRef.current?.abort();
+  };
+
+  const stopResponse = () => {
+    requestGenerationRef.current += 1;
+    briefGenerationRef.current += 1;
+    abortRef.current?.abort();
+    setStopped(true);
+  };
+
   const submitQuestion = () => {
+    if (loading || !isCoachConfigured(settingsRef.current) || !input.trim()) return;
     const question = input;
     setInput("");
     send(question, "ask");
@@ -366,6 +440,7 @@ export function AiCoach({
       apiKey: draft.apiKey.trim(),
       model: draft.model.trim(),
       autoBrief: draft.autoBrief,
+      reasoningMode: draft.reasoningMode,
     };
     setSettings(next);
     setStorageWarning(!saveCoachSettings(next));
@@ -379,6 +454,7 @@ export function AiCoach({
       apiKey: draft.apiKey.trim(),
       model: draft.model.trim(),
       autoBrief: draft.autoBrief,
+      reasoningMode: draft.reasoningMode,
     };
     if (!isCoachConfigured(candidate)) return;
     setTestResult({ status: "testing" });
@@ -421,20 +497,47 @@ export function AiCoach({
         }
         disabled={!configured}
         onChange={(event) => setInput(event.target.value)}
+        onFocus={() => { if (paneMode) setFocused(true); }}
+        onCompositionStart={() => { composingRef.current = true; }}
+        onCompositionEnd={() => { composingRef.current = false; }}
         onKeyDown={(event) => {
+          // Safari may end composition before keydown; keyCode 229 still identifies IME confirmation.
+          if (composingRef.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
           if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
             submitQuestion();
           }
         }}
       />
-      <button
-        type="submit"
-        disabled={!configured || loading || !input.trim()}
-      >
-        {t("coach.send")}
-      </button>
+      <div className="coach-compose-actions">
+        <button
+          type="button"
+          className="coach-clear"
+          disabled={loading || messages.length === 0}
+          onClick={() => {
+            setMessages([]);
+            setError(null);
+          }}
+        >
+          {t("coach.clear")}
+        </button>
+        {loading ? <button type="button" className="coach-stop" onClick={stopResponse}>{t("coach.stop")}</button> : (
+        <button
+          type="submit"
+          disabled={!configured || loading || !input.trim()}
+        >
+          {t("coach.send")}
+        </button>
+        )}
+      </div>
     </form>
+  );
+
+  const latestBrief = [...messages].reverse().find((message) => message.kind === "brief");
+  if (paneMode && !open) return (
+    <button className="coach-collapsed" onClick={onOpen}>
+      <strong>{t("coach.expand")}</strong><span>{latestBrief?.content ?? t("coach.latest")}</span>
+    </button>
   );
 
   return (
@@ -447,20 +550,22 @@ export function AiCoach({
         className={`coach-panel${open ? " open" : ""}`}
         data-docked={docked || undefined}
         data-mode={paneMode ? "pane" : undefined}
+        data-focused={focused && paneMode && open || undefined}
         role={docked || paneMode ? "complementary" : "dialog"}
         aria-modal={docked || paneMode ? undefined : true}
         aria-label={t("coach.title")}
       >
         {/* 内容仅在打开（或移动端聊天面板常驻）时挂载：面板常驻导致的 localStorage 读取
             （loadCoachSettings 惰性初始化）会破坏 SSR 水合一致性 */}
-        {(open || paneMode) && (
+        {open && (
           <>
         <header className="coach-header">
           <div className="coach-heading">
             <strong>{t("coach.title")}</strong>
             <small>{t("coach.subtitle")}</small>
           </div>
-          {view === "settings" ? (
+          {paneMode && <button className="coach-focus" onClick={() => setFocused((value) => !value)}>{t(focused ? "coach.returnBoard" : "coach.focus")}</button>}
+        {view === "settings" ? (
             <button
               type="button"
               className="coach-back"
@@ -492,6 +597,11 @@ export function AiCoach({
             {paneMode ? "⌄" : "×"}
           </button>
         </header>
+          <div className="coach-context">
+          {snapshot.reviewing && <span>{t("action.review")} · </span>}
+          {snapshot.phase === "setup" ? t("coach.contextSetup") : t("coach.contextMove", { ply: snapshot.viewedPly, move: snapshot.lastMoveSan ?? "—" })}
+        </div>
+        {docked && onWidthChange && <label className="coach-width">{t("coach.width")}<input type="range" min="320" max="480" step="20" value={width} onChange={(event) => onWidthChange(Number(event.target.value))} /></label>}
 
         {view === "settings" ? (
           <form
@@ -542,18 +652,22 @@ export function AiCoach({
                 ))}
               </datalist>
             </label>
-            <label className="coach-toggle">
-              <span className="coach-toggle-row">
-                <input
-                  type="checkbox"
-                  checked={draft.autoBrief}
-                  onChange={(event) =>
-                    setDraft({ ...draft, autoBrief: event.target.checked })
-                  }
-                />
-                {t("coach.settings.autoBrief")}
-              </span>
-              <small>{t("coach.settings.autoBriefHint")}</small>
+            <label>
+              <span>{t("coach.settings.reasoning")}</span>
+              <select
+                aria-label={t("coach.settings.reasoning")}
+                value={draft.reasoningMode}
+                onChange={(event) => setDraft({ ...draft, reasoningMode: event.target.value as ReasoningMode })}
+              >
+                <option value="default">{t("coach.settings.reasoningDefault")}</option>
+                <option value="off">{t("coach.settings.reasoningOff")}</option>
+                <option value="low">{t("coach.settings.reasoningLow")}</option>
+                <option value="high">{t("coach.settings.reasoningHigh")}</option>
+                <option value="max">{t("coach.settings.reasoningMax")}</option>
+              </select>
+              <small>{requiresThinking(draft.model)
+                ? t("coach.settings.reasoningRequired")
+                : t("coach.settings.reasoningHint")}</small>
             </label>
             <button type="submit" className="coach-save">
               {t("coach.settings.save")}
@@ -627,6 +741,7 @@ export function AiCoach({
                   key={index}
                   className={`coach-msg ${message.role}${message.kind === "brief" ? " brief" : ""}`}
                 >
+                  {message.context && <small className="coach-source">{t("coach.source", message.context)}</small>}
                   {message.kind === "brief" && (
                     <span className="coach-brief-tag">{t("coach.briefTag")}</span>
                   )}
@@ -647,6 +762,7 @@ export function AiCoach({
               ))}
               {stream && (
                 <div className="coach-msg assistant pending">
+                  {activeContext && <small className="coach-source">{t("coach.source", activeContext)}</small>}
                   <ThinkSection
                     live
                     reasoning={stream.reasoning}
@@ -656,15 +772,32 @@ export function AiCoach({
                   {stream.content && <CoachMarkdown text={stream.content} />}
                 </div>
               )}
+              {stopped && <p role="status" className="coach-hintline">{t("coach.stopped")}</p>}
               {error && (
                 <div className="coach-error" role="alert">
                   <p>
                     {t(error.key)}
                     {error.detail ? `（${error.detail}）` : ""}
                   </p>
+                  {retryRef.current && <button className="coach-retry" disabled={loading} onClick={() => {
+                    const retry = retryRef.current;
+                    retryRef.current = null;
+                    if (retry) queueRef.current = queueRef.current.then(retry).catch(() => {});
+                  }}>{t("coach.retry")}</button>}
                 </div>
               )}
             </div>
+
+            <label className="coach-auto-brief" title={t("coach.settings.autoBriefHint")}>
+              <span>{t("coach.settings.autoBrief")}</span>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={settings.autoBrief}
+                onChange={(event) => toggleAutoBrief(event.target.checked)}
+                aria-label={t("coach.settings.autoBrief")}
+              />
+            </label>
 
             <div
               className="coach-chips"
@@ -699,19 +832,7 @@ export function AiCoach({
               >
                 {t("coach.quick.suggest")}
               </button>
-              {messages.length > 0 && (
-                <button
-                  type="button"
-                  className="coach-clear"
-                  disabled={loading}
-                  onClick={() => {
-                    setMessages([]);
-                    setError(null);
-                  }}
-                >
-                  {t("coach.clear")}
-                </button>
-              )}
+
             </div>
 
             {inputRow}

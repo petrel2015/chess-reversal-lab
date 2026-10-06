@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Chess, type Color, type Move, type PieceSymbol, type Square } from "chess.js";
 import {
   boardToFen,
@@ -18,6 +18,12 @@ import {
   type BoardMap,
 } from "./lib/chess-utils";
 import { useEngine, type EngineOutcome } from "./lib/use-engine";
+import {
+  buildShareUrl,
+  moveToUci,
+  parseSharedGame,
+  type SharedGame,
+} from "./lib/share-url";
 import {
   colorKey,
   pieceKey,
@@ -38,7 +44,8 @@ import { useMediaQuery } from "./lib/use-media-query";
 import type { CoachSnapshot } from "./lib/coach-prompt";
 
 type Phase = "setup" | "playing" | "over";
-type StartingPosition = { board: BoardMap; turn: Color; isStandard: boolean };
+type StartingPosition = { board: BoardMap; turn: Color; isStandard: boolean; fen: string };
+type PlayedMove = Move & { playedBy?: "human" | "engine" };
 
 // 移动端推演态棋盘高度的调整范围（与 globals.css 的 clamp 保持一致）
 const BOARD_HEIGHT_MIN = 230;
@@ -52,36 +59,60 @@ export default function Home() {
   const { t, locale } = useI18n();
   const [board, setBoard] = useState<BoardMap>(() => chessToBoard(new Chess()));
   const [phase, setPhase] = useState<Phase>("setup");
-  const [winnerColor, setWinnerColor] = useState<Color>("w");
   const [turn, setTurn] = useState<Color>("w");
   const [selectedPiece, setSelectedPiece] = useState<Piece | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
   const [lastMove, setLastMove] = useState<{ from: Square; to: Square } | null>(null);
-  const [moves, setMoves] = useState<Move[]>([]);
-  const [redoTurns, setRedoTurns] = useState<Move[][]>([]);
+  const [moves, setMoves] = useState<PlayedMove[]>([]);
+  const [redoTurns, setRedoTurns] = useState<PlayedMove[][]>([]);
   const [reviewPly, setReviewPly] = useState<number | null>(null);
   const [message, setMessage] = useState(() => translate("zh", "msg.loadedStandard"));
+  const [urlReady, setUrlReady] = useState(false);
+  const [shareFeedback, setShareFeedback] = useState<string | null>(null);
+  const [sharedSnapshot, setSharedSnapshot] = useState<{ url: string; positionKey: string } | null>(null);
+  const [autoReply, setAutoReply] = useState(false);
+  const [humanSide, setHumanSide] = useState<Color>("w");
+  const autoSearchFenRef = useRef<string | null>(null);
   const [moveTime, setMoveTime] = useState(1200);
   const [isFlipped, setIsFlipped] = useState(false);
   const [isStandardSetup, setIsStandardSetup] = useState(true);
   // AI 教练面板：宽屏停靠为工作区第三列，窄屏为抽屉；聊天记录常驻不随开合丢失
   const [coachOpen, setCoachOpen] = useState(false);
+  const [coachWidth, setCoachWidth] = useState(380);
   // 移动端推演态「重新配置」小菜单的展开状态
   const [reconfigOpen, setReconfigOpen] = useState(false);
-  const coachDocked = useMediaQuery("(min-width: 1240px)");
+  const coachDocked = useMediaQuery("(min-width: 1240px), (min-width: 1024px) and (orientation: landscape)");
   // 移动端聊天面板：进入推演自动展开，回到布局阶段自动收起（恢复抽屉形态）
   const coachMobile = useMediaQuery("(max-width: 680px)");
   const chessRef = useRef<Chess | null>(null);
   const startingPositionRef = useRef<StartingPosition | null>(null);
+  // 分享链接恢复来源：记录恢复时的着法数，供语言切换后的消息重派生识别
+  const restoredInfoRef = useRef<{ count: number } | null>(null);
   const outcomeHandlerRef = useRef<(outcome: EngineOutcome) => void>(() => {});
   // 移动端推演态：着法横向条自动滚到最新一步
   const moveStripRef = useRef<HTMLOListElement | null>(null);
   // 棋盘高度（px）：挂载后从本地存储恢复，未自定义时取视口高的 1/3
   const [boardHeight, setBoardHeight] = useState<number | null>(null);
 
-  const humanColor = winnerColor === "w" ? "b" : "w";
-  const isThinkingTurn =
-    phase === "playing" && chessRef.current?.turn() === winnerColor;
+  useEffect(() => {
+    if (!shareFeedback) return;
+    const timer = window.setTimeout(() => setShareFeedback(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [shareFeedback]);
+
+  // Compare shareable state, not view state: selecting, flipping and reviewing
+  // do not invalidate a link; editing, playing and changing settings do.
+  const sharePositionKey = JSON.stringify({
+    board: Object.entries(board).sort(([a], [b]) => a.localeCompare(b))
+      .map(([square, piece]) => [square, piece.color, piece.type]),
+    moves: moves.map((move) => [moveToUci(move), move.before, move.after]),
+    turn,
+    isStandardSetup,
+    setup: phase === "setup",
+    moveTime,
+  });
+  const shareLink = sharedSnapshot?.url ?? "";
+  const shareExpired = sharedSnapshot !== null && sharedSnapshot.positionKey !== sharePositionKey;
 
   const dispatchOutcome = useCallback(
     (outcome: EngineOutcome) => outcomeHandlerRef.current(outcome),
@@ -97,14 +128,9 @@ export default function Home() {
     setEvaluation,
     setEngineScoreWhite,
     stopEngine,
-    updateEvaluation,
   } = useEngine({
-    winnerColor,
-    humanColor,
     chessRef,
     moveTime,
-    isThinkingTurn,
-    board,
     locale,
     t,
     onOutcome: dispatchOutcome,
@@ -127,13 +153,12 @@ export default function Home() {
           setReviewPly(null);
           setBoard(chessToBoard(chess));
           setLastMove({ from: move.from, to: move.to });
-          setMoves((current) => [...current, move]);
+          setMoves((current) => [...current, Object.assign(move, { playedBy: "engine" as const })]);
           if (chess.isGameOver()) {
             setPhase("over");
             setMessage(describeEnding(chess, t));
           } else {
-            const human = winnerColor === "w" ? "b" : "w";
-            setMessage(t("msg.simulateTurn", { side: t(sideKey(human)) }));
+            setMessage(t("msg.simulateTurn", { side: t(sideKey(chess.turn())) }));
           }
         } catch {
           setEngineState("error");
@@ -141,11 +166,21 @@ export default function Home() {
         }
       }
     },
-    [t, winnerColor, setEngineState],
+    [t, setEngineState],
   );
   useEffect(() => {
     outcomeHandlerRef.current = handleEngineOutcome;
   });
+
+  useEffect(() => {
+    const chess = chessRef.current;
+    if (!autoReply || phase !== "playing" || reviewPly !== null || engineState !== "ready" || !chess || chess.isGameOver() || chess.turn() === humanSide) return;
+    const fen = chess.fen();
+    if (autoSearchFenRef.current === fen) return;
+    autoSearchFenRef.current = fen;
+    setSelectedSquare(null);
+    makeEngineMove();
+  }, [autoReply, humanSide, phase, reviewPly, engineState, moves, makeEngineMove]);
 
   // 用户当前正在看的局面（实时或复盘）：同一份重建 Chess 派生 board/FEN/轮走方，
   // board 供棋盘渲染，FEN 与轮走方供 AI 教练快照使用
@@ -168,7 +203,7 @@ export default function Home() {
     }
     try {
       const reviewChess = new Chess(
-        boardToFen(starting.board, starting.turn, starting.isStandard ? "KQkq" : "-"),
+        starting.fen,
       );
       moves.slice(0, reviewPly).forEach((move) => {
         reviewChess.move({ from: move.from, to: move.to, promotion: move.promotion });
@@ -208,14 +243,8 @@ export default function Home() {
       sanHistory: moves.map((move) => move.san),
       firstMoveColor: startingPositionRef.current?.turn ?? turn,
       lastMoveSan: viewedMove?.san ?? null,
-      lastMoveBy: viewedMove
-        ? viewedMove.color === humanColor
-          ? "human"
-          : "engine"
-        : null,
+      lastMoveBy: viewedMove?.playedBy ?? null,
       turnToMove: displayState.turnToMove,
-      engineSide: winnerColor,
-      humanSide: humanColor,
       engineScoreWhite: reviewPly === null ? engineScoreWhite : null,
       endingText:
         phase === "over" && chessRef.current
@@ -229,8 +258,6 @@ export default function Home() {
     reviewPly,
     coachViewedPly,
     moves,
-    humanColor,
-    winnerColor,
     engineScoreWhite,
     t,
   ]);
@@ -273,8 +300,8 @@ export default function Home() {
   const shownFiles = isFlipped ? [...files].reverse() : files;
   const shownRanks = isFlipped ? [...ranks].reverse() : ranks;  const topTrayColor: Color = isFlipped ? "w" : "b";
   const bottomTrayColor: Color = isFlipped ? "b" : "w";
-  const currentTurn = phase === "setup" ? turn : chessRef.current?.turn() ?? turn;
-  const canUndo = moves.some((move) => move.color === humanColor);
+  const currentTurn = displayState.turnToMove;
+  const canUndo = moves.length > 0;
   const canRedo = redoTurns.length > 0;
   const canReviewBack = moves.length > 0 && (reviewPly ?? moves.length) > 0;
   const canReviewForward = reviewPly !== null;
@@ -309,7 +336,7 @@ export default function Home() {
           : t("chance.material");
   const legalTargets = useMemo(() => {
     const chess = chessRef.current;
-    if (!chess || phase !== "playing" || !selectedSquare || chess.turn() !== humanColor) {
+    if (!chess || phase !== "playing" || !selectedSquare || reviewPly !== null || engineState === "thinking") {
       return new Set<Square>();
     }
     return new Set(
@@ -317,7 +344,7 @@ export default function Home() {
         .moves({ square: selectedSquare, verbose: true })
         .map((move) => move.to),
     );
-  }, [board, humanColor, phase, selectedSquare]);
+  }, [board, phase, selectedSquare, reviewPly, engineState]);
 
   // When the active language changes, re-derive the status line so it doesn't
   // keep showing a stale string from the previous language. Runs only on locale
@@ -325,6 +352,16 @@ export default function Home() {
   const statusMessage = useCallback(
     (loc: Locale): string => {
       const chess = chessRef.current;
+      // 挂载后语言探测会重跑本派生，恢复来源标记让分享消息不被回合提示冲掉；
+      // 对局继续（着法数变化）后标记自然过期
+      const restored = restoredInfoRef.current;
+      if (restored && chess && chess.history({ verbose: true }).length === restored.count) {
+        const locT: TranslateFn = (k, p) => translate(loc, k, p);
+        if (chess.isGameOver()) return describeEnding(chess, locT);
+        return restored.count > 0
+          ? translate(loc, "msg.sharedRestored", { count: restored.count })
+          : translate(loc, "msg.sharedPosition");
+      }
       if ((phase === "over" || phase === "playing") && chess?.isGameOver()) {
         const locT: TranslateFn = (k, p) => translate(loc, k, p);
         return describeEnding(chess, locT);
@@ -334,10 +371,9 @@ export default function Home() {
         return translate(loc, isStandardSetup ? "msg.loadedStandard" : "msg.backToSetup");
       }
       const turnNow = chess?.turn() ?? turn;
-      if (turnNow === winnerColor) return translate(loc, "msg.positionLocked");
-      return translate(loc, "msg.simulateTurn", { side: translate(loc, sideKey(humanColor)) });
+      return translate(loc, "msg.simulateTurn", { side: translate(loc, sideKey(turnNow)) });
     },
-    [board, humanColor, isStandardSetup, phase, turn, winnerColor],
+    [board, isStandardSetup, phase, turn],
   );
   useEffect(() => {
     setMessage(statusMessage(locale));
@@ -378,6 +414,152 @@ export default function Home() {
       // 写入失败只影响下次恢复，本次拖动仍然生效
     }
   }, []);
+
+  // ---- 分享链接：把整局编码进 GET 参数（fen + m + w + mt），接收方打开直接续下 ----
+
+  // 挂载时从 URL 恢复棋局。链接参数保留在地址栏，刷新后同一局还能还原；
+  // 解析或重建失败则清掉参数、回到默认摆棋，避免每次刷新都报错。
+  useEffect(() => {
+    setUrlReady(true);
+    const search = window.location.search;
+    if (!search.includes("fen=")) return;
+    const shared = parseSharedGame(search);
+    if (!shared) {
+      window.history.replaceState(null, "", window.location.pathname);
+      setMessage(t("msg.sharedInvalid"));
+      return;
+    }
+    try {
+      const startChess = new Chess(shared.fen);
+      const startingBoard = chessToBoard(startChess);
+      const invalid = validatePosition(startingBoard, startChess.turn());
+      if (invalid) throw new Error(invalid);
+      const chess = new Chess(shared.fen);
+      for (const uci of shared.uciMoves) {
+        chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || "q" });
+      }
+      const history = chess.history({ verbose: true }) as Move[];
+      const last = history.at(-1);
+      setAutoReply(false);
+    autoSearchFenRef.current = null;
+    stopEngine();
+      restoredInfoRef.current = { count: history.length };
+      startingPositionRef.current = {
+        fen: shared.fen,
+        board: startingBoard,
+        turn: startChess.turn(),
+        // 摆棋模式只会产出「标准开局=KQkq」或「自定义=-」两种易位权
+        isStandard: (shared.fen.split(/\s+/)[2] ?? "-") !== "-",
+      };
+      chessRef.current = chess;
+      setMoveTime(shared.moveTime);
+      setBoard(chessToBoard(chess));
+      setMoves(history);
+      setRedoTurns([]);
+      setReviewPly(null);
+      setLastMove(last ? { from: last.from, to: last.to } : null);
+      setSelectedPiece(null);
+      setSelectedSquare(null);
+      setPhase(chess.isGameOver() ? "over" : "playing");
+      setCoachOpen(true);
+      setEngineScoreWhite(null);
+      setEvaluation(t("msg.evalWaiting"));
+      setMessage(
+        chess.isGameOver()
+          ? describeEnding(chess, t)
+          : history.length > 0
+            ? t("msg.sharedRestored", { count: history.length })
+            : t("msg.sharedPosition"),
+      );
+    } catch {
+      window.history.replaceState(null, "", window.location.pathname);
+      setMessage(t("msg.sharedInvalid"));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Wait for incoming-link restoration before publishing the current position.
+  // replaceState keeps browser history compact and never reloads the page.
+  useEffect(() => {
+    if (!urlReady) return;
+    let game: SharedGame | null = null;
+    if (phase === "setup") {
+      if (!setupError) game = {
+        fen: boardToFen(board, turn, isStandardSetup ? "KQkq" : "-"),
+        uciMoves: [], winner: "w", moveTime,
+      };
+    } else if (startingPositionRef.current && chessRef.current) {
+      game = {
+        fen: startingPositionRef.current.fen,
+        uciMoves: moves.map(moveToUci), winner: "w", moveTime,
+      };
+    }
+    const url = new URL(window.location.href);
+    // An incomplete setup must not leave an older, apparently current game in the URL.
+    if (!game) ["fen", "m", "w", "mt"].forEach((key) => url.searchParams.delete(key));
+    const next = game ? buildShareUrl(url.href, game) : url.href;
+    if (next !== window.location.href) window.history.replaceState(window.history.state, "", next);
+  }, [urlReady, phase, board, turn, isStandardSetup, setupError, moves, moveTime]);
+
+  const copyShareLink = useCallback(
+    async (game: SharedGame) => {
+      const url = buildShareUrl(
+        `${window.location.origin}${window.location.pathname}`,
+        game,
+      );
+      setSharedSnapshot({ url, positionKey: sharePositionKey });
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(url);
+          copied = true;
+        }
+      } catch {
+        // 非安全上下文（http 局域网、file://）会走下面的降级路径
+      }
+      if (!copied) {
+        try {
+          const textarea = document.createElement("textarea");
+          textarea.value = url;
+          textarea.style.position = "fixed";
+          textarea.style.opacity = "0";
+          document.body.appendChild(textarea);
+          textarea.select();
+          copied = document.execCommand("copy");
+          textarea.remove();
+        } catch {
+          copied = false;
+        }
+      }
+      setMessage(copied ? t("msg.shareCopied") : t("msg.shareCopyFail"));
+      setShareFeedback(copied ? t("msg.shareCopied") : t("msg.shareCopyFail"));
+    },
+    [t, sharePositionKey],
+  );
+
+  // 推演态分享：起始局面 + 已走的每一步都进链接，对方可悔棋、回看、续下
+  const shareGame = useCallback(() => {
+    const starting = startingPositionRef.current;
+    const chess = chessRef.current;
+    if (!starting || !chess) return;
+    void copyShareLink({
+      fen: starting.fen,
+      uciMoves: (chess.history({ verbose: true }) as Move[]).map(moveToUci),
+      winner: "w", // Legacy URL compatibility; no longer assigns an AI side.
+      moveTime,
+    });
+  }, [copyShareLink, moveTime]);
+
+  // 摆棋态分享：只带局面与配置，对方打开即开始推演
+  const shareSetupPosition = useCallback(() => {
+    if (setupError) return;
+    void copyShareLink({
+      fen: boardToFen(board, turn, isStandardSetup ? "KQkq" : "-"),
+      uciMoves: [],
+      winner: "w", // Legacy URL compatibility; no longer assigns an AI side.
+      moveTime,
+    });
+  }, [board, copyShareLink, isStandardSetup, moveTime, setupError, turn]);
 
   const placePiece = (square: Square, piece: Piece) => {
     if (piece.type === "p" && (square[1] === "1" || square[1] === "8")) {
@@ -458,9 +640,9 @@ export default function Home() {
     }
 
     const chess = chessRef.current;
-    if (!chess || phase !== "playing" || chess.turn() !== humanColor || engineState === "thinking") return;
+    if (!chess || phase !== "playing" || engineState === "thinking" || (autoReply && chess.turn() !== humanSide)) return;
     if (!selectedSquare) {
-      if (board[square]?.color === humanColor) setSelectedSquare(square);
+      if (board[square]?.color === chess.turn()) setSelectedSquare(square);
       return;
     }
     if (selectedSquare === square) {
@@ -468,7 +650,7 @@ export default function Home() {
       return;
     }
     if (!legalTargets.has(square)) {
-      if (board[square]?.color === humanColor) {
+      if (board[square]?.color === chess.turn()) {
         setSelectedSquare(square);
       } else {
         setMessage(t("msg.illegalMove"));
@@ -482,7 +664,7 @@ export default function Home() {
       setReviewPly(null);
       setBoard(chessToBoard(chess));
       setLastMove({ from: move.from, to: move.to });
-      setMoves((current) => [...current, move]);
+      setMoves((current) => [...current, Object.assign(move, { playedBy: "human" as const })]);
       setEngineScoreWhite(null);
       setEvaluation(t("msg.evalWaitingReeval"));
       setSelectedSquare(null);
@@ -490,7 +672,7 @@ export default function Home() {
         setPhase("over");
         setMessage(describeEnding(chess, t));
       } else {
-        setMessage(t("msg.moveValid"));
+        setMessage(t("msg.simulateTurn", { side: t(sideKey(chess.turn())) }));
       }
     } catch {
       setMessage(t("msg.moveValidateFail"));
@@ -502,13 +684,16 @@ export default function Home() {
     if (setupError || engineState === "error") return;
     try {
       startingPositionRef.current = {
+        fen: boardToFen(board, turn, isStandardSetup ? "KQkq" : "-"),
         board: cloneBoard(board),
         turn,
         isStandard: isStandardSetup,
       };
       const chess = new Chess(boardToFen(board, turn, isStandardSetup ? "KQkq" : "-"));
       chessRef.current = chess;
-      stopEngine();
+      setAutoReply(false);
+    autoSearchFenRef.current = null;
+    stopEngine();
       setMoves([]);
       setRedoTurns([]);
       setReviewPly(null);
@@ -516,14 +701,13 @@ export default function Home() {
       setSelectedPiece(null);
       setSelectedSquare(null);
       setPhase(chess.isGameOver() ? "over" : "playing");
+      setCoachOpen(true);
       setEngineScoreWhite(null);
       setEvaluation(t("msg.evalWaiting"));
       if (chess.isGameOver()) {
         setMessage(describeEnding(chess, t));
-      } else if (turn === winnerColor) {
-        setMessage(t("msg.positionLocked"));
       } else {
-        setMessage(t("msg.pleaseSimulate", { side: t(sideKey(humanColor)) }));
+        setMessage(t("msg.simulateTurn", { side: t(sideKey(chess.turn())) }));
       }
     } catch {
       setMessage(t("msg.initFailed"));
@@ -531,10 +715,11 @@ export default function Home() {
   };
 
   const reset = () => {
+    setAutoReply(false);
+    autoSearchFenRef.current = null;
     stopEngine();
     chessRef.current = null;
     startingPositionRef.current = null;
-    if (engineState !== "error" && engineState !== "loading") setEngineState("ready");
     setBoard({});
     setPhase("setup");
     setMoves([]);
@@ -550,9 +735,10 @@ export default function Home() {
   };
 
   const editAgain = () => {
+    setAutoReply(false);
+    autoSearchFenRef.current = null;
     stopEngine();
     chessRef.current = null;
-    if (engineState !== "error" && engineState !== "loading") setEngineState("ready");
     const starting = startingPositionRef.current;
     if (starting) {
       setBoard(cloneBoard(starting.board));
@@ -575,13 +761,14 @@ export default function Home() {
   };
 
   const editFromCurrentPosition = () => {
+    setAutoReply(false);
+    autoSearchFenRef.current = null;
     stopEngine();
     const currentChess = chessRef.current;
     const currentBoard = currentChess ? chessToBoard(currentChess) : board;
     const nextTurn = currentChess?.turn() ?? turn;
     chessRef.current = null;
     startingPositionRef.current = null;
-    if (engineState !== "error" && engineState !== "loading") setEngineState("ready");
     setBoard(cloneBoard(currentBoard));
     setTurn(nextTurn);
     setPhase("setup");
@@ -604,15 +791,13 @@ export default function Home() {
       return;
     }
 
+    setAutoReply(false);
+    autoSearchFenRef.current = null;
     stopEngine();
-    const undoneMoves: Move[] = [];
-    let undone: Move | null = null;
-    do {
-      undone = chess.undo();
-      if (undone) undoneMoves.unshift(undone);
-    } while (undone && undone.color !== humanColor);
-
-    const history = chess.history({ verbose: true }) as Move[];
+    const last = moves.at(-1);
+    const undone = chess.undo();
+    const undoneMoves = undone ? [Object.assign(undone, { playedBy: last?.playedBy })] : [];
+    const history = moves.slice(0, -1);
     const previous = history.at(-1);
     setBoard(chessToBoard(chess));
     setMoves(history);
@@ -625,7 +810,6 @@ export default function Home() {
     setPhase("playing");
     setEngineScoreWhite(null);
     setEvaluation(t("msg.evalWaitingReeval"));
-    if (engineState !== "error") setEngineState("ready");
     setMessage(t("msg.undone"));
   };
 
@@ -637,6 +821,8 @@ export default function Home() {
       return;
     }
 
+    setAutoReply(false);
+    autoSearchFenRef.current = null;
     stopEngine();
     let replayed = 0;
     try {
@@ -653,10 +839,9 @@ export default function Home() {
       return;
     }
 
-    const history = chess.history({ verbose: true }) as Move[];
+    const history = [...moves, ...redoTurn];
     const latest = history.at(-1);
-    const needsAiReply = !chess.isGameOver() && chess.turn() === winnerColor;
-    setRedoTurns(needsAiReply ? [] : redoTurns.slice(0, -1));
+    setRedoTurns(redoTurns.slice(0, -1));
     setReviewPly(null);
     setBoard(chessToBoard(chess));
     setMoves(history);
@@ -665,17 +850,17 @@ export default function Home() {
     setPhase(chess.isGameOver() ? "over" : "playing");
     setEngineScoreWhite(null);
     setEvaluation(t("msg.evalWaitingReeval"));
-    if (engineState !== "error") setEngineState("ready");
     setMessage(
       chess.isGameOver()
         ? describeEnding(chess, t)
-        : needsAiReply
-          ? t("msg.redoneAi")
-          : t("msg.redoneTurn"),
+        : t("msg.redoneTurn"),
     );
   };
 
   const reviewPreviousMove = () => {
+    setAutoReply(false);
+    autoSearchFenRef.current = null;
+    stopEngine();
     const currentPly = reviewPly ?? moves.length;
     if (currentPly <= 0) {
       setMessage(t("msg.reviewStart"));
@@ -711,10 +896,11 @@ export default function Home() {
   };
 
   const loadStandardPosition = () => {
+    setAutoReply(false);
+    autoSearchFenRef.current = null;
     stopEngine();
     chessRef.current = null;
     startingPositionRef.current = null;
-    if (engineState !== "error" && engineState !== "loading") setEngineState("ready");
     setBoard(chessToBoard(new Chess()));
     setTurn("w");
     setPhase("setup");
@@ -746,6 +932,13 @@ export default function Home() {
         t("msg.returnedToTray", { color: t(colorKey(piece.color)), name: t(pieceKey(piece.type)) }),
       );
   };
+
+  const shareButton = (
+            <button className="share-board-button" disabled={phase === "setup" && Boolean(setupError)}
+              onClick={phase === "setup" ? shareSetupPosition : shareGame}>
+              <span aria-hidden="true">↗</span> {t(phase === "setup" ? "action.shareSetup" : "action.share")}
+            </button>
+  );
 
   return (
     <main className="app-shell" data-phase={phase}>
@@ -795,6 +988,7 @@ export default function Home() {
       </section>
 
       <section
+        style={{ "--coach-width": `${coachWidth}px` } as CSSProperties}
         className={`workspace${coachOpen && coachDocked ? " with-coach" : ""}${coachOpen && !coachDocked ? " coach-open" : ""}`}
       >
         {/* 移动端推演态：开局配置折叠成摘要条，点「重新配置」才能修改 */}
@@ -802,7 +996,7 @@ export default function Home() {
           <div className="config-summary-bar">
             <div className="summary-chips">
               <span className="summary-chip acid">
-                {t("summary.wins", { side: t(sideKey(winnerColor)) })}
+                {t("mode.manual")}
               </span>
               <span className="summary-chip">
                 {(startingPositionRef.current?.turn ?? turn) === "w"
@@ -870,9 +1064,7 @@ export default function Home() {
                   ? t("turn.setup")
                   : phase === "over"
                     ? t("turn.over")
-                    : currentTurn === winnerColor
-                      ? t("turn.ai")
-                      : t("turn.you")}
+                    : t("turn.current", { side: t(sideKey(displayState.turnToMove)) })}
               </strong>
               <small>{message}</small>
             </div>
@@ -926,8 +1118,9 @@ export default function Home() {
           <div
             className="board-area"
             style={
+              // 滑杆高度仅移动端推演态消费（见 globals.css）；桌面端不注入，避免棋盘被压矮盖住按钮行
               phase !== "setup" && boardHeight !== null
-                ? { height: boardHeight }
+                ? ({ "--board-user-height": `${boardHeight}px` } as CSSProperties)
                 : undefined
             }
           >
@@ -982,12 +1175,37 @@ export default function Home() {
             />
           )}
 
-          {phase !== "setup" && (
-            <div className="board-actions">
-              <div className="play-actions">
-                <div className="history-action-group">
-                  <small>{t("action.changeGame")}</small>
-                  <div className="history-action-row">
+          <div className="board-controls">
+            {shareFeedback && <div className="share-feedback" role="status">{shareFeedback}</div>}
+            {reviewPly !== null && (
+              <div className="review-banner" role="status">
+                <span>{t("review.active", { ply: reviewPly, total: moves.length })}</span>
+                <button onClick={() => { setReviewPly(null); setSelectedSquare(null); setMessage(t("msg.backToCurrentPlain")); }}>{t("action.returnLive")}</button>
+              </div>
+            )}
+          {phase !== "setup" && <div className="auto-reply-controls">
+            <label className="auto-reply-toggle">
+              <input type="checkbox" role="switch" checked={autoReply} disabled={phase !== "playing" || reviewPly !== null}
+                onChange={(event) => { stopEngine(); autoSearchFenRef.current = null; setAutoReply(event.target.checked); setSelectedSquare(null); }} />
+              {t("autoReply.label")}
+            </label>
+            <label>{t("autoReply.side")}
+              <select value={humanSide} aria-label={t("autoReply.side")}
+                onChange={(event) => { stopEngine(); autoSearchFenRef.current = null; setHumanSide(event.target.value as Color); setSelectedSquare(null); }}>
+                <option value="w">{t("side.white")}</option>
+                <option value="b">{t("side.black")}</option>
+              </select>
+            </label>
+            <small>{t("autoReply.hint")}</small>
+          </div>}
+          <div className="board-primary-actions">
+            {phase !== "setup" && (
+              <button className="ai-step-button" disabled={phase !== "playing" || reviewPly !== null || engineState !== "ready"}
+                onClick={() => { setSelectedSquare(null); makeEngineMove(); }}>
+                {engineState === "thinking" ? t("engine.thinking") : t("action.aiStepFor", { side: t(sideKey(currentTurn)) })}
+              </button>
+            )}
+            {phase !== "setup" && <div className="primary-history">
                     <button className="history-button undo-button" disabled={!canUndo} onClick={undoLastTurn}>
                       <span className="history-icon" aria-hidden="true">↶</span>
                       <span>{t("action.undo")}</span>
@@ -996,8 +1214,13 @@ export default function Home() {
                       <span className="history-icon" aria-hidden="true">↷</span>
                       <span>{t("action.redo")}</span>
                     </button>
-                  </div>
-                </div>
+            </div>}
+            {phase === "setup" && shareButton}
+          </div>
+
+          {phase !== "setup" && (
+            <div className="board-actions">
+              <div className="play-actions">
                 <div className="history-action-group">
                   <small>{t("action.review")}</small>
                   <div className="history-action-row">
@@ -1011,16 +1234,34 @@ export default function Home() {
                     </button>
                   </div>
                 </div>
-                <div className="position-reset-actions compact">
+                {shareButton}
+                <details className="position-reset-actions compact"><summary>{t("action.more")}</summary>
                   <button className="ghost-button" onClick={editAgain}>{t("action.resetSetup")}</button>
                   <button className="ghost-button current-position-button" onClick={editFromCurrentPosition}>
                     {t("action.resetFromCurrent")}
                   </button>
-                </div>
+                </details>
               </div>
               <span>{reviewPly === null ? t("review.idle") : t("review.active", { ply: reviewPly, total: moves.length })}</span>
             </div>
           )}
+
+          {shareLink && (
+            <div className={`share-link-result${shareExpired ? " expired" : ""}`}>
+              {shareExpired ? (
+                <span role="status">{t("share.expired")}</span>
+              ) : (
+                <details className="share-link-details"><summary>{t("share.show")}</summary><label>
+                  <span>{t("share.link")}</span>
+                  <input readOnly value={shareLink} onFocus={(event) => event.currentTarget.select()} />
+                </label></details>
+              )}
+            </div>
+          )}
+
+          </div>
+
+          <section className="board-insights">
 
           <PositionDashboard
             placement="board"
@@ -1029,6 +1270,7 @@ export default function Home() {
             winChances={winChances}
             chanceSource={chanceSource}
           />
+          </section>
         </div>
 
         <aside className={`control-panel ${phase}`}>
@@ -1077,20 +1319,7 @@ export default function Home() {
 
           {phase === "setup" ? (
             <div className="setup-config">
-              <fieldset>
-                <legend>{t("config.winnerLegend")}</legend>
-                <div className="segmented">
-                  <label className={winnerColor === "w" ? "active" : ""}>
-                    <input type="radio" name="winner" value="w" checked={winnerColor === "w"} onChange={() => setWinnerColor("w")} />
-                    <PieceArt piece={{ color: "w", type: "k" }} className="mini-king" /> {t("side.white")}
-                  </label>
-                  <label className={winnerColor === "b" ? "active" : ""}>
-                    <input type="radio" name="winner" value="b" checked={winnerColor === "b"} onChange={() => setWinnerColor("b")} />
-                    <PieceArt piece={{ color: "b", type: "k" }} className="mini-king" /> {t("side.black")}
-                  </label>
-                </div>
-                <p>{t("config.winnerHelp")}</p>
-              </fieldset>
+              <p className="manual-play-hint">{t("mode.help")}</p>
 
               <fieldset>
                 <legend>{t("config.turnLegend")}</legend>
@@ -1138,6 +1367,8 @@ export default function Home() {
               >
                 {t("start.label")} <span>→</span>
               </button>
+
+
             </div>
           ) : (
             <div className="play-status">
@@ -1145,16 +1376,6 @@ export default function Home() {
                 <span className="tiny-label">{t("eval.label")}</span>
                 <strong>{evaluation}</strong>
                 <small>{t("eval.note")}</small>
-              </div>
-              <div className="side-summary">
-                <div>
-                  <span>{t("side.aiControl")}</span>
-                  <strong><PieceArt piece={{ color: winnerColor, type: "k" }} className="side-king" />{t(sideKey(winnerColor))}</strong>
-                </div>
-                <div>
-                  <span>{t("side.youSimulate")}</span>
-                  <strong><PieceArt piece={{ color: humanColor, type: "k" }} className="side-king" />{t(sideKey(humanColor))}</strong>
-                </div>
               </div>
               <div className="move-list">
                 <div className="move-list-heading"><span>{t("moves.heading")}</span><small>{t("moves.count", { count: moves.length })}</small></div>
@@ -1181,6 +1402,9 @@ export default function Home() {
           open={coachOpen}
           docked={coachDocked}
           onClose={() => setCoachOpen(false)}
+          onOpen={() => setCoachOpen(true)}
+          width={coachWidth}
+          onWidthChange={setCoachWidth}
         />
       </section>
 

@@ -12,7 +12,7 @@ A freshly invented position has no move history, so those rights cannot be deriv
 Not currently; promotion is always to a queen.
 
 **Can I import or export FEN/PGN?**
-Not in v0.1.0. Positions are built by hand via the trays; there is no file import, clipboard integration, or URL sharing.
+File import/export and pasting a FEN by hand are not supported. However, the *Share game* button produces a URL link carrying the whole game (starting position + moves); whoever opens it continues from that position. Positions themselves are still built by hand via the trays. See [share-link](./features/share-link.md).
 
 **Does undo only take back my own half-move?**
 No. Undo removes a full turn: your latest move plus the engine's reply. Redo replays the pair; if redo ends on the engine's turn it recomputes its answer instead of restoring the old one. See [move-history-controls](./features/move-history-controls.md).

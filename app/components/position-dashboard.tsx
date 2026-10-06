@@ -30,6 +30,26 @@ export function PositionDashboard({
         <strong>{t("dash.heading")}</strong>
         <small>{chanceSource}</small>
       </div>
+      <div className="win-chance">
+        <div className="chance-labels">
+          <strong>{t("dash.whiteChance", { n: winChances.w })}</strong>
+          <span>{t("dash.chanceLabel")}</span>
+          <strong>{t("dash.blackChance", { n: winChances.b })}</strong>
+        </div>
+        <div
+          className="chance-track"
+          role="progressbar"
+          aria-label={t("dash.chanceAria", { w: winChances.w, b: winChances.b })}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={winChances.w}
+        >
+          <span style={{ width: `${winChances.w}%` }} />
+        </div>
+        <small className="chance-note">{t("dash.note")}</small>
+      </div>
+      <details className="material-details">
+        <summary>{t("dash.materialDetails")}</summary>
       <div className="material-list">
         {(["w", "b"] as Color[]).map((color) => (
           <div className={`material-side ${color}`} key={color}>
@@ -54,24 +74,7 @@ export function PositionDashboard({
           </div>
         ))}
       </div>
-      <div className="win-chance">
-        <div className="chance-labels">
-          <strong>{t("dash.whiteChance", { n: winChances.w })}</strong>
-          <span>{t("dash.chanceLabel")}</span>
-          <strong>{t("dash.blackChance", { n: winChances.b })}</strong>
-        </div>
-        <div
-          className="chance-track"
-          role="progressbar"
-          aria-label={t("dash.chanceAria", { w: winChances.w, b: winChances.b })}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={winChances.w}
-        >
-          <span style={{ width: `${winChances.w}%` }} />
-        </div>
-        <small className="chance-note">{t("dash.note")}</small>
-      </div>
+      </details>
     </section>
   );
 }

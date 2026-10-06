@@ -88,6 +88,16 @@ Evaluation wording always uses the designated winner's perspective ("Designated 
 
 While the engine is thinking, your clicks are ignored until its move lands (or you undo, which cancels the search safely via `stop`).
 
+## Share a Game
+
+The **Share game** button in the side panel encodes the whole game into a link and copies it to your clipboard: the starting position (FEN), every move played so far (UCI), the designated winner, and the AI thinking time when non-default. Whoever opens the link gets this exact game restored — they can continue playing, undo, or review, as if the game had been played in their own browser.
+
+- In setup mode the counterpart button is **Share position** (available once the position passes validation): the link carries only the setup and configuration; the game starts on open.
+- Links are plain GET parameters (`fen` / `m` / `w` / `mt`) with no server involved; length grows with move count. If copying fails, copy the address-bar URL manually — once a link is open, the address bar itself is a shareable link and refreshing restores the same game.
+- Malformed parameters or an illegal position are rejected: the app clears the parameters, returns to the default setup, and says so instead of entering the game in a broken state.
+
+Details in [Share link design](./features/share-link.md).
+
 ## Flip the Board View
 
 The flip button rotates the viewing angle 180°. It changes display only — no reset, no rule change; trays swap sides so the bottom tray always matches the near side.
@@ -105,5 +115,6 @@ The footer has Alipay / WeChat buttons. Desktop opens a QR modal; on mobile, Ali
 | Used-up piece selected | Tray button is disabled; message announces the limit. |
 | Illegal human move attempted | Nothing moves; hint about legality (e.g., pawns can't retreat). |
 | Clicks during review | Rejected with "reviewing move x/y" guidance. |
+| Invalid share link opened | Parameters are cleared; the app returns to the default setup with an "invalid share link" notice. |
 
 For problems like the page stuck on "loading engine", see [Troubleshooting](./troubleshooting.md).

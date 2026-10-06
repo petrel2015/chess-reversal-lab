@@ -2,11 +2,14 @@
 // 本项目服务器不参与中转。
 const STORAGE_KEY = "coach.settings.v1";
 
+export type ReasoningMode = "default" | "off" | "low" | "high" | "max";
+
 export type CoachSettings = {
   baseUrl: string;
   apiKey: string;
   model: string;
   autoBrief: boolean;
+  reasoningMode: ReasoningMode;
 };
 
 export const DEFAULT_COACH_SETTINGS: CoachSettings = {
@@ -15,6 +18,7 @@ export const DEFAULT_COACH_SETTINGS: CoachSettings = {
   model: "glm-5.3-flashx",
   // 自动简评默认关闭：开启后每走一步都会发起一次请求，消耗用户自己的额度
   autoBrief: false,
+  reasoningMode: "low",
 };
 
 export function loadCoachSettings(): CoachSettings {
@@ -34,6 +38,9 @@ export function loadCoachSettings(): CoachSettings {
           ? parsed.model
           : DEFAULT_COACH_SETTINGS.model,
       autoBrief: parsed.autoBrief === true,
+      reasoningMode: ["default", "off", "low", "high", "max"].includes(parsed.reasoningMode ?? "")
+        ? parsed.reasoningMode!
+        : /(?:^|\/)glm-5\.3(?:$|-)/i.test((parsed.model || DEFAULT_COACH_SETTINGS.model).trim()) ? "low" : "default",
     };
   } catch {
     // 损坏的存储或隐私模式：退回默认值

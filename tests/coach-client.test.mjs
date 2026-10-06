@@ -383,3 +383,33 @@ test("chatCompletionStream rethrows aborts from the read loop", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("reasoning controls reach streaming and connection-test requests", async () => {
+  const originalFetch = globalThis.fetch;
+  const bodies = [];
+  globalThis.fetch = async (_url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return { ...jsonResponse("ok"), headers: new Map([["content-type", "application/json"]]) };
+  };
+  try {
+    for (const mode of ["default", "off", "low", "high", "max"]) {
+      const settings = { ...SETTINGS, model: "deepseek-chat", reasoningMode: mode };
+      await chatCompletion(settings, [{ role: "user", content: "ping" }], { maxTokens: 64 });
+      await chatCompletionStream(settings, [{ role: "user", content: "q" }]);
+      for (const body of bodies.slice(-2)) {
+        if (mode === "default") {
+          assert.equal(body.thinking, undefined);
+          assert.equal(body.reasoning_effort, undefined);
+        } else {
+          assert.deepEqual(body.thinking, { type: mode === "off" ? "disabled" : "enabled" });
+          assert.equal(body.reasoning_effort, mode === "off" ? undefined : mode);
+        }
+      }
+    }
+    for (const model of ["glm-5.3", "glm-5.3-flash", "GLM-5.3-FlashX", "zai/glm-5.3"]) {
+      await chatCompletionStream({ ...SETTINGS, model, reasoningMode: "off" }, []);
+      assert.deepEqual(bodies.at(-1).thinking, { type: "enabled" });
+      assert.equal(bodies.at(-1).reasoning_effort, "low");
+    }
+  } finally { globalThis.fetch = originalFetch; }
+});

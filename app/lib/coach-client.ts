@@ -23,6 +23,23 @@ export function chatEndpoint(baseUrl: string): string {
   return `${baseUrl.trim().replace(/\/+$/, "")}/chat/completions`;
 }
 
+// GLM-5.3/Flash/FlashX require thinking; low is the fastest supported mode.
+// https://docs.z.ai/guides/vlm/glm-5.3-flash
+export function requiresThinking(model: string): boolean {
+  return /(?:^|\/)glm-5\.3(?:$|-)/i.test(model.trim());
+}
+
+export function reasoningParameters(settings: CoachSettings): Record<string, unknown> {
+  const mode = settings.reasoningMode ?? "default";
+  if (mode === "default") return {};
+  if (mode === "off") {
+    return requiresThinking(settings.model)
+      ? { thinking: { type: "enabled" }, reasoning_effort: "low" }
+      : { thinking: { type: "disabled" } };
+  }
+  return { thinking: { type: "enabled" }, reasoning_effort: mode };
+}
+
 // 浏览器直连的公共 POST：统一网络错误与 HTTP 状态码到 i18n 错误映射
 async function postChat(
   settings: CoachSettings,
@@ -37,7 +54,7 @@ async function postChat(
         "Content-Type": "application/json",
         Authorization: `Bearer ${settings.apiKey.trim()}`,
       },
-      body: JSON.stringify(body),
+      body: JSON.stringify({ ...body, ...reasoningParameters(settings) }),
       signal,
     });
   } catch (error) {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Chess, Color } from "chess.js";
+import type { Chess } from "chess.js";
 import { translate, type Locale, type TranslateFn } from "./i18n";
 
 export type EngineState = "loading" | "ready" | "thinking" | "error";
@@ -13,12 +13,8 @@ export type EngineOutcome =
   | { kind: "stale"; score: EngineScore };
 
 export type UseEngineOptions = {
-  winnerColor: Color;
-  humanColor: Color;
   chessRef: React.MutableRefObject<Chess | null>;
   moveTime: number;
-  isThinkingTurn: boolean;
-  board: unknown;
   locale: Locale;
   t: TranslateFn;
   onOutcome: (outcome: EngineOutcome) => void;
@@ -28,11 +24,8 @@ export type UseEngineOptions = {
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 
 export function useEngine({
-  winnerColor,
   chessRef,
   moveTime,
-  isThinkingTurn,
-  board,
   t,
   onOutcome,
   onMessage,
@@ -42,14 +35,16 @@ export function useEngine({
   const [engineScoreWhite, setEngineScoreWhite] = useState<EngineScore | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const activeSearchFenRef = useRef<string | null>(null);
+  const searchBusyRef = useRef(false);
+  const searchSideRef = useRef<"w" | "b">("w");
   const pendingScoreRef = useRef<EngineScore>({});
 
   const updateEvaluation = useCallback(
     (score: EngineScore) => {
-      const whitePerspective = winnerColor === "w" ? 1 : -1;
+      const whitePerspective = searchSideRef.current === "w" ? 1 : -1;
       if (score.mate !== undefined) {
         setEngineScoreWhite({ mate: score.mate * whitePerspective });
-        const favorable = score.mate > 0;
+        const favorable = score.mate * whitePerspective > 0;
         setEvaluation(
           favorable
             ? t("eval.mateWin", { n: Math.abs(score.mate) })
@@ -58,7 +53,7 @@ export function useEngine({
         return;
       }
       setEngineScoreWhite({ cp: (score.cp ?? 0) * whitePerspective });
-      const pawns = (score.cp ?? 0) / 100;
+      const pawns = ((score.cp ?? 0) * whitePerspective) / 100;
       if (pawns > 2.5) setEvaluation(t("eval.bigAdv", { n: pawns.toFixed(1) }));
       else if (pawns > 0.6) setEvaluation(t("eval.slightAdv", { n: pawns.toFixed(1) }));
       else if (pawns < -2.5) setEvaluation(t("eval.bigDis", { n: pawns.toFixed(1) }));
@@ -68,25 +63,26 @@ export function useEngine({
           t("eval.equal", { sign: pawns >= 0 ? "+" : "", n: pawns.toFixed(1) }),
         );
     },
-    [t, winnerColor],
+    [t],
   );
 
   const makeEngineMove = useCallback(() => {
     const chess = chessRef.current;
     const worker = workerRef.current;
-    if (!chess || chess.isGameOver() || chess.turn() !== winnerColor) return;
-    if (!worker || engineState === "error") {
+    if (!chess || chess.isGameOver() || searchBusyRef.current || engineState !== "ready") return;
+    if (!worker) {
       onMessage(t("msg.engineLoadFail"));
       return;
     }
+    searchBusyRef.current = true;
+    searchSideRef.current = chess.turn();
     activeSearchFenRef.current = chess.fen();
     pendingScoreRef.current = {};
     setEngineState("thinking");
-    onMessage(t("msg.aiCalculating", { side: t(winnerColor === "w" ? "side.white" : "side.black") }));
-    worker.postMessage("stop");
+    onMessage(t("msg.aiCalculating", { side: t(chess.turn() === "w" ? "side.white" : "side.black") }));
     worker.postMessage(`position fen ${chess.fen()}`);
     worker.postMessage(`go movetime ${moveTime}`);
-  }, [chessRef, engineState, moveTime, onMessage, t, winnerColor]);
+  }, [chessRef, engineState, moveTime, onMessage, t]);
 
   // The worker must live for the whole page lifetime. Recreating it (which the
   // old dep list did on every locale/winner-side change) kills a mid-init
@@ -114,12 +110,13 @@ export function useEngine({
       }
       if (line === "readyok") setEngineState("ready");
       const scoreMatch = line.match(/score (cp|mate) (-?\d+)/);
-      if (scoreMatch) {
+      if (scoreMatch && activeSearchFenRef.current) {
         const value = Number(scoreMatch[2]);
         pendingScoreRef.current =
           scoreMatch[1] === "mate" ? { mate: value } : { cp: value };
       }
       if (line.startsWith("bestmove ")) {
+        searchBusyRef.current = false;
         const chess = chessRef.current;
         if (!chess) {
           activeSearchFenRef.current = null;
@@ -154,17 +151,10 @@ export function useEngine({
       worker.postMessage("quit");
       worker.terminate();
     };
-  }, []);
-
-  useEffect(() => {
-    if (isThinkingTurn && engineState === "ready") {
-      const timer = window.setTimeout(makeEngineMove, 180);
-      return () => window.clearTimeout(timer);
-    }
-  }, [board, engineState, isThinkingTurn, makeEngineMove]);
+  }, [chessRef]);
 
   const stopEngine = useCallback(() => {
-    workerRef.current?.postMessage("stop");
+    if (searchBusyRef.current) workerRef.current?.postMessage("stop");
     activeSearchFenRef.current = null;
   }, []);
 

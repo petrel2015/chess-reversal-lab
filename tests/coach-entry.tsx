@@ -26,8 +26,6 @@ function makeSnapshot(): CoachSnapshot {
     lastMoveSan: "Nf3",
     lastMoveBy: "engine",
     turnToMove: "b",
-    engineSide: "w",
-    humanSide: "b",
     engineScoreWhite: { cp: 30 },
     endingText: null,
   };
@@ -52,6 +50,7 @@ if (container) {
           open={open}
           docked={false}
           onClose={() => setOpen(false)}
+          onOpen={() => setOpen(true)}
         />
       </I18nProvider>
     );

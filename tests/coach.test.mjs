@@ -102,6 +102,7 @@ async function createAppDom({
   locale = "zh",
   userAgent = DESKTOP_UA,
   settings = null,
+  mobile = false,
 } = {}) {
   const dom = new JSDOM(
     "<!doctype html><html><body><div id=\"root\"></div></body></html>",
@@ -122,6 +123,7 @@ async function createAppDom({
     window.localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
   }
   window.MessageChannel = undefined;
+  if (mobile) window.matchMedia = (media) => ({ media, matches: true, addEventListener() {}, removeEventListener() {} });
 
   // 拦截浏览器直连的 chat/completions 请求：默认回 SSE 流式增量
   const fetchCalls = [];
@@ -236,8 +238,7 @@ test("设置流程：默认值回填、保存写入 localStorage、自动简评�
 
   setControlValue(window, inputs[1], "sk-mine");
   setControlValue(window, inputs[2], "deepseek-chat");
-  const toggle = document.querySelector(".coach-toggle input[type='checkbox']");
-  toggle?.click();
+  assert.equal(document.querySelector(".coach-settings input[type='checkbox']"), null);
 
   submitForm(window, document.querySelector(".coach-settings"));
   await waitFor(() => {
@@ -250,7 +251,7 @@ test("设置流程：默认值回填、保存写入 localStorage、自动简评�
   const saved = JSON.parse(window.localStorage.getItem(SETTINGS_KEY));
   assert.equal(saved.apiKey, "sk-mine");
   assert.equal(saved.model, "deepseek-chat");
-  assert.equal(saved.autoBrief, true);
+  assert.equal(saved.autoBrief, false);
   assert.equal(document.querySelector(".coach-input-row textarea")?.disabled, false);
   // 回归：配置完成后「还没有配置 AI」空态必须消失，不能只解禁输入框
   assert.ok(
@@ -276,7 +277,7 @@ test("问答流程：请求打到用户配置的端点，携带局面上下文�
     return true;
   });
   assert.equal(
-    assistantMessages(document)[0].textContent,
+    assistantMessages(document)[0].querySelector(".coach-md").textContent,
     ASSISTANT_REPLY,
   );
   const userMsg = document.querySelector(".coach-msg.user");
@@ -697,7 +698,7 @@ test("流式兜底：服务商忽略 stream 返回 JSON 时仍能完成回复", 
   setControlValue(window, textarea, "帮我看看");
   submitForm(window, document.querySelector(".coach-input-row"));
   await waitFor(() => assert.ok(assistantMessages(document).length === 1));
-  assert.equal(assistantMessages(document)[0].textContent, ASSISTANT_REPLY);
+  assert.equal(assistantMessages(document)[0].querySelector(".coach-md").textContent, ASSISTANT_REPLY);
 });
 
 test("仅返回思考无正文：自动加大额度重试，仍为空则报错且不把思考当回答", async () => {
@@ -758,4 +759,165 @@ test("合同：网络请求只在 coach-client 发起，apiKey 仅存 localStora
   assert.match(componentSrc, /saveCoachSettings/, "设置须经 saveCoachSettings 持久化");
   assert.match(clientSrc, /chat\/completions/, "端点应为 OpenAI 兼容 chat/completions");
   assert.match(componentSrc, /autoBrief/, "自动简评开关应存在");
+});
+
+test("思考选项：旧 GLM 设置默认 low；草稿测试连接和保存后问答采用所选程度", async () => {
+  const { window, document, fetchCalls } = await createAppDom({ settings: configuredSettings({ model: "glm-5.3-flashx" }) });
+  await openDrawer(document);
+  document.querySelector('.coach-settings-button')?.click();
+  // Settings entry has an accessible label in both drawer and docked modes.
+  if (!document.querySelector('.coach-settings')) {
+    document.querySelector('[aria-label="AI 服务设置"]')?.click();
+  }
+  const select = await waitFor(() => {
+    const el = document.querySelector('.coach-settings select'); assert.ok(el); return el;
+  });
+  assert.equal(select.value, 'low');
+  assert.match(document.querySelector('.coach-settings').textContent, /无法关闭思考/);
+  select.value='max'; select.dispatchEvent(new window.Event('change', {bubbles:true}));
+  await new Promise(r=>setTimeout(r,20));
+  document.querySelector('.coach-test').click();
+  await waitFor(()=>{assert.ok(fetchCalls.length);});
+  assert.equal(JSON.parse(fetchCalls.at(-1).init.body).reasoning_effort,'max');
+  submitForm(window,document.querySelector('.coach-settings'));
+  await waitFor(()=>{assert.ok(!document.querySelector('.coach-settings'));});
+  assert.equal(JSON.parse(window.localStorage.getItem(SETTINGS_KEY)).reasoningMode,'max');
+  setControlValue(window,document.querySelector('.coach-input-row textarea'),'评价局面');
+  submitForm(window,document.querySelector('.coach-input-row'));
+  await waitFor(()=>{assert.ok(fetchCalls.length>=2);});
+  assert.equal(JSON.parse(fetchCalls.at(-1).init.body).reasoning_effort,'max');
+});
+
+
+test("输入区自动简评开关即时保存，关闭后不请求，重新开启不追评旧棋步", async () => {
+  const { window, document, fetchCalls } = await createAppDom({ settings: configuredSettings() });
+  await openDrawer(document);
+  const toggle = document.querySelector('.coach-auto-brief input');
+  assert.ok(toggle);
+  toggle.click();
+  await waitFor(() => assert.equal(JSON.parse(window.localStorage.getItem(SETTINGS_KEY)).autoBrief, true));
+  window.__advanceCoachSnapshot?.();
+  await waitFor(() => assert.equal(fetchCalls.length, 1));
+  await waitFor(() => assert.equal(assistantMessages(document).length, 1));
+  toggle.click();
+  await waitFor(() => assert.equal(JSON.parse(window.localStorage.getItem(SETTINGS_KEY)).autoBrief, false));
+  window.__advanceCoachSnapshot?.();
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(fetchCalls.length, 1);
+  toggle.click();
+  await new Promise(r => setTimeout(r, 50));
+  assert.equal(fetchCalls.length, 1);
+  window.__advanceCoachSnapshot?.();
+  await waitFor(() => assert.equal(fetchCalls.length, 2));
+});
+
+test("关闭自动简评会中止当前简评并丢弃排队点评，重新开启不复活旧队列", async () => {
+  const { window, document } = await createAppDom({ settings: configuredSettings({autoBrief:true}) });
+  await openDrawer(document);
+  const requests=[];
+  window.fetch=async (_url, init)=>{
+    requests.push(init);
+    return new Promise((_resolve,reject)=>init.signal.addEventListener('abort',()=>reject(new window.DOMException('Aborted','AbortError'))));
+  };
+  window.__advanceCoachSnapshot?.();
+  await waitFor(()=>assert.equal(requests.length,1));
+  window.__advanceCoachSnapshot?.();
+  await new Promise(r=>setTimeout(r,30));
+  const toggle=document.querySelector('.coach-auto-brief input');
+  toggle.click();
+  await waitFor(()=>assert.equal(requests[0].signal.aborted,true));
+  toggle.click();
+  await new Promise(r=>setTimeout(r,50));
+  assert.equal(requests.length,1);
+});
+
+test('manual reply can be stopped without an error or an automatic retry', async () => {
+ const {window,document}=await createAppDom({settings:configuredSettings()});await openDrawer(document);
+ let signal;
+ window.fetch=async (_url,init)=>{signal=init.signal;return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>reject(new window.DOMException('Stopped','AbortError'))));};
+ setControlValue(window,document.querySelector('textarea'),'test');submitForm(window,document.querySelector('.coach-input-row'));
+ await waitFor(()=>assert.ok(document.querySelector('.coach-stop')));
+ document.querySelector('.coach-stop').click();
+ await waitFor(()=>assert.equal(signal.aborted,true));
+ await waitFor(()=>assert.ok(!document.querySelector('.coach-stop')));
+ assert.match(document.querySelector('.coach-messages').textContent,/已停止回复/);
+ assert.equal(document.querySelector('.coach-error'),null);
+});
+
+test('retry preserves failed question context without duplicating the user bubble', async () => {
+ const {window,document,fetchCalls}=await createAppDom({settings:configuredSettings()});await openDrawer(document);
+ const normalFetch=window.fetch;let attempts=0;
+ window.fetch=async (...args)=>{attempts++;if(attempts===1)return {ok:false,status:500,text:async()=>''};return normalFetch(...args);};
+ setControlValue(window,document.querySelector('textarea'),'why');submitForm(window,document.querySelector('.coach-input-row'));
+ await waitFor(()=>assert.ok(document.querySelector('.coach-retry')));
+ window.__advanceCoachSnapshot?.();
+ await new Promise(r=>setTimeout(r,20));
+ document.querySelector('.coach-retry').click();
+ await waitFor(()=>assert.equal(assistantMessages(document).length,1));
+ assert.equal(document.querySelectorAll('.coach-msg.user').length,1);
+ assert.match(JSON.parse(fetchCalls[0].init.body).messages.at(-1).content,/Nf3/);
+ assert.match(assistantMessages(document)[0].querySelector('.coach-source').textContent,/第 3 步/);
+});
+
+test('queued auto commentary skips superseded positions and labels the actual move', async () => {
+ const {window,document,fetchCalls}=await createAppDom({settings:configuredSettings({autoBrief:true})});await openDrawer(document);
+ const normalFetch=window.fetch;let release;let first=true;
+ window.fetch=async (...args)=>{if(first){first=false;await new Promise(r=>{release=r;});}return normalFetch(...args);};
+ window.__advanceCoachSnapshot?.();await waitFor(()=>assert.ok(release));
+ window.__advanceCoachSnapshot?.({lastMoveSan:'a6'});await new Promise(r=>setTimeout(r,20));
+ window.__advanceCoachSnapshot?.({lastMoveSan:'Ba4'});await new Promise(r=>setTimeout(r,20));
+ release();await waitFor(()=>assert.equal(assistantMessages(document).length,2));
+ assert.equal(fetchCalls.length,2);assert.match(JSON.parse(fetchCalls[1].init.body).messages.at(-1).content,/Ba4/);
+ assert.match(assistantMessages(document)[1].querySelector('.coach-source').textContent,/Ba4/);
+});
+
+
+test("手机教练可展开、专注聊天、返回并收起，恢复页面滚动", async () => {
+  const { window, document } = await createAppDom({ mobile: true, settings: configuredSettings() });
+  const collapsed = await waitFor(() => {
+    const button = document.querySelector(".coach-collapsed");
+    assert.ok(button);
+    return button;
+  });
+  collapsed.click();
+  const focus = await waitFor(() => {
+    const button = document.querySelector(".coach-focus");
+    assert.ok(button);
+    return button;
+  });
+  focus.click();
+  await waitFor(() => {
+    assert.equal(document.querySelector(".coach-panel").dataset.focused, "true");
+    assert.equal(document.body.style.overflow, "hidden");
+  });
+  focus.click();
+  await waitFor(() => {
+    assert.equal(document.querySelector(".coach-panel").dataset.focused, undefined);
+    assert.equal(document.body.style.overflow, "");
+  });
+  document.querySelector(".coach-close").click();
+  await waitFor(() => assert.ok(document.querySelector(".coach-collapsed")));
+  window.close();
+});
+
+
+test("输入法确认 Enter 不发送，组合结束后的普通 Enter 才发送", async () => {
+  const { window, document, fetchCalls } = await createAppDom({ settings: configuredSettings() });
+  await openDrawer(document);
+  const input = document.querySelector(".coach-input-row textarea");
+  setControlValue(window, input, "为什么这样走");
+  await waitFor(() => assert.equal(input.value, "为什么这样走"));
+  input.dispatchEvent(new window.CompositionEvent("compositionstart", { bubbles: true }));
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  input.dispatchEvent(new window.CompositionEvent("compositionend", { bubbles: true }));
+  for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+    const event = new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...extra });
+    input.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, false);
+  }
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(fetchCalls.length, 0);
+  input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await waitFor(() => assert.equal(fetchCalls.length, 1));
+  window.close();
 });

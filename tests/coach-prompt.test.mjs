@@ -22,8 +22,6 @@ function baseSnapshot(overrides = {}) {
     lastMoveSan: "Nf3",
     lastMoveBy: "engine",
     turnToMove: "b",
-    engineSide: "w",
-    humanSide: "b",
     engineScoreWhite: { cp: 30 },
     endingText: null,
     ...overrides,
@@ -34,17 +32,17 @@ test("system prompt states the app premise and the language rule (zh)", () => {
   const prompt = buildSystemPrompt(baseSnapshot());
   assert.match(prompt, /国际象棋教练/);
   assert.match(prompt, /Stockfish/);
-  assert.match(prompt, /本局执白方/);
-  assert.match(prompt, /用户本人执黑方/);
+  assert.match(prompt, /AI 不固定阵营/);
+  assert.match(prompt, /手动控制当前轮走方/);
   assert.match(prompt, /FEN/);
   assert.match(prompt, /思考过程和最终回答都始终只用简体中文/);
 });
 
-test("system prompt is English and names the engine side (en)", () => {
+test("system prompt describes side-neutral manual AI moves (en)", () => {
   const prompt = buildSystemPrompt(baseSnapshot({ locale: "en", engineSide: "b", humanSide: "w" }));
   assert.match(prompt, /chess coach/i);
-  assert.match(prompt, /Stockfish plays that side \(Black in this game\)/);
-  assert.match(prompt, /the user plays White/);
+  assert.match(prompt, /Stockfish play exactly one move/);
+  assert.match(prompt, /engine has no fixed side/);
   assert.match(prompt, /always think and answer in English only/);
   assert.doesNotMatch(prompt, /中文/);
 });

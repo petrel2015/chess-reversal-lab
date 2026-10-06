@@ -8,7 +8,30 @@ Format inspired by [Keep a Changelog](https://keepachangelog.com/); versions are
 
 ## [Unreleased]
 
+- Show win chances before collapsible material. Add opt-in automatic AI replies with a choice of human side; switching off, undoing or reviewing cancels and pauses automatic replies.
+
+- Prevent IME confirmation Enter from sending coach messages. Keep the address bar synchronized with setup, moves, undo and redo for direct URL sharing; historical review preserves the live game URL.
+
+### 2026-10-05 · Responsive workspace and coach interactions
+
+- Keep AI moves, undo/redo, review and sharing below the board; hide the hero during play and add a return-to-live control.
+- Use natural scrolling and collapsible evaluation on narrow screens, with a collapsible coach and focused chat using the visual viewport. Wide screens offer a resizable side coach.
+- Label coach replies with their move context, allow stopping and retrying, and retain only the latest queued automatic review. Share feedback is transient with expandable links.
+
+
+### 2026-10-04 · Manual and single-step AI play
+
+- Replaces fixed-side automatic play: manually play either side or click AI move for exactly one move by the current side. Starting, restoring links and redoing never trigger a search automatically.
+- Undo/redo now operate on one ply, including AI moves. Undo, review and setup changes cancel pending searches and reject stale results.
+- Share is prominent above the board on desktop and mobile, with a copyable fallback field. Sharing preserves the complete starting FEN.
+- Coach attribution follows the actual move source (unknown for imported history); evaluation uses White's perspective.
+
+Earlier entries below preserve history; fixed-side play and full-turn undo are superseded by this update.
+
+
 ### Added
+
+- Shareable game links: a "Share game" button encodes the whole game (starting position FEN + every move played as UCI + designated winner, plus AI thinking time when non-default) into URL GET parameters and copies the link — fully client-side, no server. Whoever opens the link lands directly in that game: they can continue playing, undo, redo, or review, exactly as if it had been played locally; if it is the engine's turn, it starts thinking immediately. In setup mode a "Share position" button shares the current arrangement with no moves. Malformed parameters or an illegal position fail safely: parameters are cleared, the app returns to the default setup with a notice. Link parameters stay in the address bar, so refreshing restores the same game. Design notes in `docs/en/features/share-link.md`.
 
 - Mobile in-game redesign (≤680px): once the simulation starts, the pre-game configuration (designated winner / first mover / AI time / layout) collapses into a summary bar above the board; tapping "Reconfigure" opens a menu (reset to starting setup / edit from current position) — the only way back to editing. The AI coach no longer covers the board with a full-screen drawer: it becomes a persistent chat pane under the board that fills the remaining height, scrolls its messages internally and stays pinned to the latest Q&A; the topbar button collapses it (the dashboard then shows the full material breakdown again) and auto-briefs keep running in the background. The in-game screen is viewport-locked: the board height is fixed (≈1/3 of the viewport, min 230px, max 340px, sized via container queries) and never reacts to chat content; undo / redo / review merge into one row of four buttons, and the move list becomes a single auto-scrolling horizontal strip. Design comps live in `docs/mockups/mobile-coach/`.
 - Mobile setup-phase ordering: the board and presets move above the configuration card, the marketing hero is hidden on phones in all phases, and short landscape windows (height <500px) fall back to the previous scrolling layout with the drawer coach.

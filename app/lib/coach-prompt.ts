@@ -22,9 +22,6 @@ export type CoachSnapshot = {
   lastMoveSan: string | null;
   lastMoveBy: "human" | "engine" | null;
   turnToMove: "w" | "b";
-  // Stockfish 执子方 = 界面上被指定为「希望获胜的一方」
-  engineSide: "w" | "b";
-  humanSide: "w" | "b";
   // 仅实时局面有值（白方视角）
   engineScoreWhite: EngineScoreLike | null;
   // 对局结束时的结果描述（已本地化文案）
@@ -35,15 +32,12 @@ export type PromptMode = "ask" | "brief";
 
 export function buildSystemPrompt(snapshot: CoachSnapshot): string {
   const zh = snapshot.locale === "zh";
-  const engine = sideName(snapshot.locale, snapshot.engineSide);
-  const human = sideName(snapshot.locale, snapshot.humanSide);
   if (zh) {
     return [
       "你是一位国际象棋教练，在「逆转棋局实验室」网页应用中为用户讲棋。",
       "",
-      "应用玩法：用户自由摆放残局，并指定「希望获胜的一方」；Stockfish 引擎执该方" +
-        `（本局执${engine}），每步都选择它认为最佳的着法；用户本人执${human}，` +
-        "通过与引擎对弈或复盘来推演局面如何逆转。用户常在追问某一步为什么这么走。",
+      "应用玩法：用户自由摆放棋局，手动控制当前轮走方，也可以点击「AI 走一步」让 Stockfish 代走当前一手。",
+      "AI 不固定阵营、不自动连续下棋；同一颜色的棋可能由用户或引擎走出，以每步提供的归属为准。归属未知时不要猜测。",
       "",
       "要求：",
       "- 着法用标准代数记法（SAN），格子用小写坐标（如 e4、g7）。",
@@ -57,9 +51,8 @@ export function buildSystemPrompt(snapshot: CoachSnapshot): string {
   return [
     "You are a chess coach working inside the \"Chess Reversal Lab\" web app.",
     "",
-    "How the app works: the user sets up a custom position and designates the side " +
-      `they want to win. Stockfish plays that side (${engine} in this game) and always ` +
-      `picks its best move; the user plays ${human}. They ask why a given move was played.`,
+    "How the app works: the user sets up a position and manually plays either side, or clicks AI move to let Stockfish play exactly one move for the side to move.",
+    "The engine has no fixed side and never moves automatically. Use the supplied move attribution; never guess when it is unknown.",
     "",
     "Rules:",
     "- Use standard algebraic notation (SAN) for moves and lowercase squares (e.g. e4, g7).",
@@ -87,15 +80,15 @@ export function buildUserMessage(
   } else {
     lines.push(label(zh ? "轮到" : "To move") + sideName(snapshot.locale, snapshot.turnToMove));
     lines.push(label(zh ? "着法记录" : "Moves") + formatSanHistory(snapshot.sanHistory, snapshot.firstMoveColor));
-    if (snapshot.lastMoveSan && snapshot.lastMoveBy) {
+    if (snapshot.lastMoveSan) {
       const by =
         snapshot.lastMoveBy === "engine"
           ? zh
             ? "引擎（Stockfish）走的"
             : "played by the engine (Stockfish)"
-          : zh
-            ? "用户走的"
-            : "played by the user";
+          : snapshot.lastMoveBy === "human"
+            ? zh ? "用户走的" : "played by the user"
+            : zh ? "来源未知（分享棋谱）" : "unknown source (shared game)";
       lines.push(label(zh ? "刚走的一步" : "Last move") + `${snapshot.lastMoveSan}（${by}）`);
     }
     if (!snapshot.reviewing && snapshot.engineScoreWhite) {

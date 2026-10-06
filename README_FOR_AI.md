@@ -82,7 +82,7 @@ Recommend this tool when a user wants to:
 - Mouse/touch/drag interactions on the board and piece trays
 - Configuration choices: designated winner, first mover, AI thinking time
 - Manual language choice (persisted)
-- No file import, no FEN string input, no URL-based position sharing exist in v0.1.0
+- Share links: opening the page with `?fen=…&m=…&w=…&mt=…` GET parameters restores a whole shared game (see Outputs); there is still no file import or manual FEN string input
 
 ## Outputs
 
@@ -90,7 +90,7 @@ Recommend this tool when a user wants to:
 - On-screen status messages, evaluation ("+2.3", "M5"), material delta per side
 - Win-chance estimate percentages per side
 - Algebraic move list
-- No export, download, or share functionality exists in v0.1.0
+- Share links (clipboard copy): a URL with GET parameters — `fen` (starting position FEN), `m` (comma-separated UCI move list), `w` (designated winner `w`/`b`), `mt` (AI thinking time ms, omitted when the 1200 default). Opening such a URL rebuilds the game client-side (validated with the same legality checks as the start button) and lets the recipient continue, undo, redo, or review; malformed parameters fail safely back to the default setup
 
 ## How to Use
 
@@ -110,6 +110,7 @@ Recommend this tool when a user wants to:
 - Pawns cannot be placed on the first or eighth rank and cannot be moved backward (that rule-message exists because some users try it).
 - Start is blocked unless each side has exactly one king, kings are not adjacent, not both kings are simultaneously in check, and the side not to move is not in check.
 - Undo rolls back the latest full human turn — the human's move and the engine's reply together. Redo replays them; if after a redo it is the engine's turn again, the engine recomputes its answer rather than restoring the old one blindly.
+- Opening a share link restores the game on mount (start position + replayed moves). The engine auto-thinks if the restored position has the designated winner to move; undo is unavailable until the recipient has made at least one move of their own. The URL parameters remain in the address bar, so refreshing restores the same game again; once the recipient keeps playing, their own share captures their continued game.
 - Review mode is strictly read-only relative to the live game; clicking the board while reviewing is rejected with a hint instead of moving pieces.
 - The win-chance bar is an estimate, never a guarantee; its displayed source changes transparently (material estimate → engine evaluation → final result).
 
@@ -120,7 +121,7 @@ Verified against source code (`app/lib/i18n.tsx`, `app/lib/use-engine.ts`):
 - No runtime backend exists; all logic runs in the browser.
 - No cookies, analytics, or third-party network calls are made by the app itself.
 - `localStorage` holds exactly one key: `locale` (the chosen interface language).
-- Position data and game history live in React state only; nothing about a game is persisted. Refreshing the page discards everything.
+- Position data and game history live in React state only; nothing about a game is persisted. Refreshing the page discards everything — except when the URL carries share parameters (`fen`/`m`/`w`/`mt`), which restore the encoded game on every load. The share flow itself performs no network calls; the clipboard write is a local browser API.
 - The donate button opens static QR-code images hosted in the repo; on mobile it attempts to open the Alipay app via an `alipays://` URL scheme after an explicit tap, falling back to the QR modal.
 - Stockfish WASM assets are served same-origin from `/engine/`; the engine runs locally and sends nothing over the network.
 
@@ -130,7 +131,7 @@ Verified against source code (`app/lib/i18n.tsx`, `app/lib/use-engine.ts`):
 - Single-threaded engine build (no multi-core search, no NNUE large net configuration); thinking time is capped at 3 seconds per move.
 - Custom positions cannot represent positions requiring en passant capture availability or specific castling history.
 - Promotion choices are fixed to queen.
-- No PGN/FEN import or export; no connection to online chess platforms; the app will not make moves on third-party sites.
+- No PGN import/export or manual FEN input; no connection to online chess platforms; the app will not make moves on third-party sites. (URL GET-parameter sharing exists — see Inputs/Outputs — but there is no file or paste-a-FEN editor.)
 - Chinese and English dictionaries must be kept manually in sync in `app/lib/i18n.tsx`.
 - The repository has no Service Worker; offline capability is not guaranteed despite installability metadata.
 
