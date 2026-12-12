@@ -2,7 +2,7 @@
 
 import type { Color, PieceSymbol, Square } from "chess.js";
 import { type BoardMap, pieceLimit, pieceOrder } from "../lib/chess-utils";
-import { colorKey, pieceKey, sideKey, useI18n } from "../lib/i18n";
+import { colorKey, pieceKey, useI18n } from "../lib/i18n";
 import { PieceArt } from "./piece-art";
 
 export type PieceTrayProps = {
@@ -40,55 +40,23 @@ export function PieceTray({
   return (
     <aside
       className={`board-piece-tray ${placement} ${acceptingReturn ? "accepting-return" : ""}`}
-      onDragOver={(event) => {
-        if (phase === "setup") event.preventDefault();
-      }}
-      onDrop={(event) => {
-        event.preventDefault();
-        const source = event.dataTransfer.getData("application/board-square") as Square;
-        const piece = source ? board[source] : null;
-        if (!piece || phase !== "setup") return;
-        if (piece.color !== color) {
-          onMessage(t("tray.wrongColor", { color: t(colorKey(piece.color)) }));
-          return;
-        }
-        onReturnPiece(source);
-      }}
+      aria-label={t(color === "w" ? "tray.whiteName" : "tray.blackName")}
     >
-      {selectedBoardPiece && phase === "setup" && (
+      {acceptingReturn && (
         <button
           type="button"
           className="tray-return-target"
-          onClick={() => {
-            if (selectedBoardPiece.color !== color) {
-              onMessage(t("tray.wrongColor", { color: t(colorKey(selectedBoardPiece.color)) }));
-              return;
-            }
-            onReturnPiece(selectedSquare);
-          }}
-          aria-label={
-            acceptingReturn
-              ? t("tray.returnAria", {
-                  color: t(colorKey(selectedBoardPiece.color)),
-                  name: t(pieceKey(selectedBoardPiece.type)),
-                })
-              : t("tray.notHereAria", { side: t(sideKey(color)) })
-          }
-        />
+          onClick={() => onReturnPiece(selectedSquare)}
+          aria-label={t("tray.returnAria", {
+            color: t(colorKey(color)),
+            name: t(pieceKey(selectedBoardPiece.type)),
+          })}
+        >
+          <PieceArt piece={selectedBoardPiece} className="piece-glyph" />
+          {selectedSquare} · {t("select.return")}
+        </button>
       )}
-      <div className="inline-tray-label">
-        <span className={`color-dot ${color}`} />
-        <span>
-          <strong>{t(color === "w" ? "tray.whiteName" : "tray.blackName")}</strong>
-          <small>
-            {selectedBoardPiece
-              ? acceptingReturn
-                ? t("tray.returnHint")
-                : t("tray.otherSide")
-              : t("tray.tapDrag")}
-          </small>
-        </span>
-      </div>
+      <span className={`color-dot ${color}`} aria-hidden="true" />
       <div className="piece-grid">
         {pieceOrder.map((type) => {
           const remaining = pieceLimit[type] - counts[color][type];
@@ -96,7 +64,8 @@ export function PieceTray({
           return (
             <button
               className={`tray-piece ${isSelected ? "selected" : ""}`}
-              disabled={phase !== "setup" || remaining === 0}
+              aria-pressed={isSelected}
+              disabled={acceptingReturn || phase !== "setup" || remaining <= 0}
               key={`${placement}-${color}-${type}`}
               onClick={() => {
                 onClearSelection();

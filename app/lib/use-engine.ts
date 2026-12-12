@@ -7,6 +7,11 @@ import { translate, type Locale, type TranslateFn } from "./i18n";
 export type EngineState = "loading" | "ready" | "thinking" | "error";
 export type EngineScore = { cp?: number; mate?: number };
 
+function fromWhiteSide(score: EngineScore, side: "w" | "b"): EngineScore {
+  const sign = side === "w" ? 1 : -1;
+  return score.mate !== undefined ? { mate: score.mate * sign } : { cp: (score.cp ?? 0) * sign };
+}
+
 export type EngineOutcome =
   | { kind: "moved"; uci: string }
   | { kind: "nomove" }
@@ -33,6 +38,8 @@ export function useEngine({
   const [engineState, setEngineState] = useState<EngineState>("loading");
   const [evaluation, setEvaluation] = useState(() => translate("zh", "eval.waiting"));
   const [engineScoreWhite, setEngineScoreWhite] = useState<EngineScore | null>(null);
+  // Intermediate scores drive only the live bar, never the committed evaluation or coach.
+  const [searchScoreWhite, setSearchScoreWhite] = useState<EngineScore | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const activeSearchFenRef = useRef<string | null>(null);
   const searchBusyRef = useRef(false);
@@ -40,11 +47,11 @@ export function useEngine({
   const pendingScoreRef = useRef<EngineScore>({});
 
   const updateEvaluation = useCallback(
-    (score: EngineScore) => {
-      const whitePerspective = searchSideRef.current === "w" ? 1 : -1;
+    (rawScore: EngineScore) => {
+      const score = fromWhiteSide(rawScore, searchSideRef.current);
+      setEngineScoreWhite(score);
       if (score.mate !== undefined) {
-        setEngineScoreWhite({ mate: score.mate * whitePerspective });
-        const favorable = score.mate * whitePerspective > 0;
+        const favorable = score.mate > 0;
         setEvaluation(
           favorable
             ? t("eval.mateWin", { n: Math.abs(score.mate) })
@@ -52,8 +59,7 @@ export function useEngine({
         );
         return;
       }
-      setEngineScoreWhite({ cp: (score.cp ?? 0) * whitePerspective });
-      const pawns = ((score.cp ?? 0) * whitePerspective) / 100;
+      const pawns = (score.cp ?? 0) / 100;
       if (pawns > 2.5) setEvaluation(t("eval.bigAdv", { n: pawns.toFixed(1) }));
       else if (pawns > 0.6) setEvaluation(t("eval.slightAdv", { n: pawns.toFixed(1) }));
       else if (pawns < -2.5) setEvaluation(t("eval.bigDis", { n: pawns.toFixed(1) }));
@@ -110,12 +116,16 @@ export function useEngine({
       }
       if (line === "readyok") setEngineState("ready");
       const scoreMatch = line.match(/score (cp|mate) (-?\d+)/);
-      if (scoreMatch && activeSearchFenRef.current) {
+      if (scoreMatch && activeSearchFenRef.current && !/lowerbound|upperbound/.test(line)) {
         const value = Number(scoreMatch[2]);
         pendingScoreRef.current =
           scoreMatch[1] === "mate" ? { mate: value } : { cp: value };
+        if (chessRef.current?.fen() === activeSearchFenRef.current) {
+          setSearchScoreWhite(fromWhiteSide(pendingScoreRef.current, searchSideRef.current));
+        }
       }
       if (line.startsWith("bestmove ")) {
+        setSearchScoreWhite(null);
         searchBusyRef.current = false;
         const chess = chessRef.current;
         if (!chess) {
@@ -138,11 +148,18 @@ export function useEngine({
           return;
         }
         setEngineState("ready");
-        updateEvaluationRef.current(pendingScoreRef.current);
+        const score = pendingScoreRef.current;
+        if (score.cp !== undefined || score.mate !== undefined) {
+          updateEvaluationRef.current(score);
+        } else {
+          setEngineScoreWhite(null);
+          setEvaluation(tRef.current("msg.evalWaitingReeval"));
+        }
         onOutcomeRef.current({ kind: "moved", uci });
       }
     };
     worker.onerror = () => {
+      setSearchScoreWhite(null);
       setEngineState("error");
       onMessageRef.current(tRef.current("msg.engineLoadFailStockfish"));
     };
@@ -154,6 +171,7 @@ export function useEngine({
   }, [chessRef]);
 
   const stopEngine = useCallback(() => {
+    setSearchScoreWhite(null);
     if (searchBusyRef.current) workerRef.current?.postMessage("stop");
     activeSearchFenRef.current = null;
   }, []);
@@ -162,6 +180,7 @@ export function useEngine({
     engineState,
     evaluation,
     engineScoreWhite,
+    searchScoreWhite,
     makeEngineMove,
     setEngineState,
     setEvaluation,

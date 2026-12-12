@@ -98,6 +98,8 @@ export function AiCoach({
   docked,
   onClose,
   onOpen,
+  settingsLocked = false,
+  onConfiguredChange,
   width = 380,
   onWidthChange,
 }: {
@@ -106,6 +108,8 @@ export function AiCoach({
   docked: boolean;
   onClose: () => void;
   onOpen?: () => void;
+  settingsLocked?: boolean;
+  onConfiguredChange?: (configured: boolean) => void;
   width?: number;
   onWidthChange?: (width: number) => void;
 }) {
@@ -170,6 +174,10 @@ export function AiCoach({
   });
 
   const configured = isCoachConfigured(settings);
+  const showingSettings = !settingsLocked && view === "settings";
+  useEffect(() => {
+    onConfiguredChange?.(configured);
+  }, [configured, onConfiguredChange]);
 
   // 移动端推演态：教练不再全屏遮挡，而是常驻为棋盘下方的聊天面板——
   // 面板占满剩余高度、消息区内部滚动，棋盘高度固定不随对话行数变化。
@@ -193,6 +201,11 @@ export function AiCoach({
     viewport?.addEventListener("scroll", sync);
     return () => { document.body.style.overflow = originalOverflow; viewport?.removeEventListener("resize", sync); viewport?.removeEventListener("scroll", sync); };
   }, [focused, open, paneMode]);
+
+  // 窄屏推演时，顶栏入口打开的是棋盘下方的面板。
+  useEffect(() => {
+    if (open && paneMode) panelRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [open, paneMode]);
 
   // 面板打开：焦点移入对话输入框（移动端聊天面板打开时不自动聚焦，避免键盘顶起半屏）
   useEffect(() => {
@@ -534,7 +547,7 @@ export function AiCoach({
   );
 
   const latestBrief = [...messages].reverse().find((message) => message.kind === "brief");
-  if (paneMode && !open) return (
+  if (paneMode && !open && onOpen) return (
     <button className="coach-collapsed" onClick={onOpen}>
       <strong>{t("coach.expand")}</strong><span>{latestBrief?.content ?? t("coach.latest")}</span>
     </button>
@@ -565,7 +578,7 @@ export function AiCoach({
             <small>{t("coach.subtitle")}</small>
           </div>
           {paneMode && <button className="coach-focus" onClick={() => setFocused((value) => !value)}>{t(focused ? "coach.returnBoard" : "coach.focus")}</button>}
-        {view === "settings" ? (
+        {settingsLocked ? null : showingSettings ? (
             <button
               type="button"
               className="coach-back"
@@ -603,7 +616,7 @@ export function AiCoach({
         </div>
         {docked && onWidthChange && <label className="coach-width">{t("coach.width")}<input type="range" min="320" max="480" step="20" value={width} onChange={(event) => onWidthChange(Number(event.target.value))} /></label>}
 
-        {view === "settings" ? (
+        {showingSettings ? (
           <form
             className="coach-settings"
             onSubmit={(event) => {
@@ -716,7 +729,7 @@ export function AiCoach({
                   <p>{t("coach.error.storage")}</p>
                 </div>
               )}
-              {messages.length === 0 && !configured && (
+              {messages.length === 0 && !configured && !settingsLocked && (
                 <div className="coach-empty">
                   <strong>{t("coach.unconfiguredTitle")}</strong>
                   <p>{t("coach.unconfiguredCopy")}</p>
@@ -788,7 +801,7 @@ export function AiCoach({
               )}
             </div>
 
-            <label className="coach-auto-brief" title={t("coach.settings.autoBriefHint")}>
+            {!settingsLocked && <label className="coach-auto-brief" title={t("coach.settings.autoBriefHint")}>
               <span>{t("coach.settings.autoBrief")}</span>
               <input
                 type="checkbox"
@@ -797,7 +810,7 @@ export function AiCoach({
                 onChange={(event) => toggleAutoBrief(event.target.checked)}
                 aria-label={t("coach.settings.autoBrief")}
               />
-            </label>
+            </label>}
 
             <div
               className="coach-chips"

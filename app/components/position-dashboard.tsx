@@ -1,53 +1,80 @@
 "use client";
 
+import type { ReactNode } from "react";
 import type { Color, PieceSymbol } from "chess.js";
 import { formatMaterialDelta, pieceOrder } from "../lib/chess-utils";
 import { sideKey, useI18n } from "../lib/i18n";
 import { PieceArt } from "./piece-art";
 
 export type PositionDashboardProps = {
-  placement: "board" | "control";
   dashboardCounts: Record<Color, Record<PieceSymbol, number>>;
   materialDelta: Record<Color, number>;
-  winChances: { w: number; b: number };
-  chanceSource: string;
+  children: ReactNode;
 };
 
-export function PositionDashboard({
-  placement,
-  dashboardCounts,
-  materialDelta,
-  winChances,
-  chanceSource,
-}: PositionDashboardProps) {
+type WinChanceBarProps = {
+  whiteChance: number;
+  source: string;
+  turn: Color | null;
+  moveCount: number | null;
+};
+
+export function WinChanceBar({ whiteChance, source, turn, moveCount }: WinChanceBarProps) {
   const { t } = useI18n();
+  // Round once in hundredths of a percent so both displayed sides always total 100.00%.
+  const hundredths = Math.round(whiteChance * 100);
+  const white = (hundredths / 100).toFixed(2);
+  const black = ((10000 - hundredths) / 100).toFixed(2);
+  const turnText = turn ? t("turn.current", { side: t(sideKey(turn)) }) : "";
+  const pawn = (color: Color) => (
+    <span className="chance-side" data-side={color} data-turn={turn === color || undefined}
+      title={turn === color ? turnText : t(sideKey(color))}>
+      <PieceArt piece={{ color, type: "p" }} className="chance-piece" />
+    </span>
+  );
+
   return (
-    <section
-      className={`position-dashboard ${placement}-dashboard`}
-      aria-label={t("dash.aria")}
-    >
-      <div className="dashboard-heading">
-        <strong>{t("dash.heading")}</strong>
-        <small>{chanceSource}</small>
-      </div>
-      <div className="win-chance">
+    <div className="win-chance" title={t("dash.note")}>
+      <span className="sr-only" role="status">{turnText}</span>
+      {pawn("w")}
+      <div className="chance-meter">
         <div className="chance-labels">
-          <strong>{t("dash.whiteChance", { n: winChances.w })}</strong>
-          <span>{t("dash.chanceLabel")}</span>
-          <strong>{t("dash.blackChance", { n: winChances.b })}</strong>
+          <strong aria-hidden="true">{white}%</strong>
+          <span>
+            {moveCount !== null && <span className="ply-count">{t("chance.moveCount", { count: moveCount })} · </span>}
+            {source}
+          </span>
+          <strong aria-hidden="true">{black}%</strong>
         </div>
         <div
           className="chance-track"
           role="progressbar"
-          aria-label={t("dash.chanceAria", { w: winChances.w, b: winChances.b })}
+          aria-label={t("dash.chanceAria", { w: white, b: black })}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={winChances.w}
+          aria-valuenow={hundredths / 100}
         >
-          <span style={{ width: `${winChances.w}%` }} />
+          <span style={{ width: `${white}%` }} />
         </div>
-        <small className="chance-note">{t("dash.note")}</small>
       </div>
+      {pawn("b")}
+    </div>
+  );
+}
+
+export function PositionDashboard({
+  dashboardCounts,
+  materialDelta,
+  children,
+}: PositionDashboardProps) {
+  const { t } = useI18n();
+  return (
+    <section
+      className="position-dashboard"
+      aria-label={t("dash.aria")}
+    >
+      {children}
+      <small className="chance-note">{t("dash.note")}</small>
       <details className="material-details">
         <summary>{t("dash.materialDetails")}</summary>
       <div className="material-list">

@@ -35,7 +35,7 @@ import {
 } from "./lib/i18n";
 import { PieceArt } from "./components/piece-art";
 import { PieceTray } from "./components/piece-tray";
-import { PositionDashboard } from "./components/position-dashboard";
+import { PositionDashboard, WinChanceBar } from "./components/position-dashboard";
 import { ChessBoard } from "./components/chess-board";
 import { DonateButton } from "./components/donate-button";
 import { LanguageToggle } from "./components/language-toggle";
@@ -47,7 +47,7 @@ type Phase = "setup" | "playing" | "over";
 type StartingPosition = { board: BoardMap; turn: Color; isStandard: boolean; fen: string };
 type PlayedMove = Move & { playedBy?: "human" | "engine" };
 
-// 移动端推演态棋盘高度的调整范围（与 globals.css 的 clamp 保持一致）
+// 窄屏可手动缩小棋盘，两个阶段保持同一尺寸。
 const BOARD_HEIGHT_MIN = 230;
 const BOARD_HEIGHT_MAX = 340;
 const BOARD_HEIGHT_KEY = "board.height";
@@ -72,26 +72,23 @@ export default function Home() {
   const [sharedSnapshot, setSharedSnapshot] = useState<{ url: string; positionKey: string } | null>(null);
   const [autoReply, setAutoReply] = useState(false);
   const [humanSide, setHumanSide] = useState<Color>("w");
+  // Remember history destinations too, so navigating or returning from review never replays an AI move.
   const autoSearchFenRef = useRef<string | null>(null);
   const [moveTime, setMoveTime] = useState(1200);
   const [isFlipped, setIsFlipped] = useState(false);
   const [isStandardSetup, setIsStandardSetup] = useState(true);
   // AI 教练面板：宽屏停靠为工作区第三列，窄屏为抽屉；聊天记录常驻不随开合丢失
+  const gameDialogRef = useRef<HTMLDialogElement>(null);
+  const [coachAvailable, setCoachAvailable] = useState(false);
   const [coachOpen, setCoachOpen] = useState(false);
   const [coachWidth, setCoachWidth] = useState(380);
-  // 移动端推演态「重新配置」小菜单的展开状态
-  const [reconfigOpen, setReconfigOpen] = useState(false);
   const coachDocked = useMediaQuery("(min-width: 1240px), (min-width: 1024px) and (orientation: landscape)");
-  // 移动端聊天面板：进入推演自动展开，回到布局阶段自动收起（恢复抽屉形态）
-  const coachMobile = useMediaQuery("(max-width: 680px)");
   const chessRef = useRef<Chess | null>(null);
   const startingPositionRef = useRef<StartingPosition | null>(null);
-  // 分享链接恢复来源：记录恢复时的着法数，供语言切换后的消息重派生识别
-  const restoredInfoRef = useRef<{ count: number } | null>(null);
   const outcomeHandlerRef = useRef<(outcome: EngineOutcome) => void>(() => {});
   // 移动端推演态：着法横向条自动滚到最新一步
   const moveStripRef = useRef<HTMLOListElement | null>(null);
-  // 棋盘高度（px）：挂载后从本地存储恢复，未自定义时取视口高的 1/3
+  const boardRef = useRef<HTMLDivElement>(null);
   const [boardHeight, setBoardHeight] = useState<number | null>(null);
 
   useEffect(() => {
@@ -123,6 +120,7 @@ export default function Home() {
     engineState,
     evaluation,
     engineScoreWhite,
+    searchScoreWhite,
     makeEngineMove,
     setEngineState,
     setEvaluation,
@@ -158,7 +156,7 @@ export default function Home() {
             setPhase("over");
             setMessage(describeEnding(chess, t));
           } else {
-            setMessage(t("msg.simulateTurn", { side: t(sideKey(chess.turn())) }));
+            setMessage("");
           }
         } catch {
           setEngineState("error");
@@ -191,6 +189,7 @@ export default function Home() {
         board,
         fen: chess ? chess.fen() : boardToFen(board, turn),
         turnToMove: chess ? chess.turn() : turn,
+        checkmate: phase === "over" && chess?.isCheckmate(),
       };
     }
     const starting = startingPositionRef.current;
@@ -257,6 +256,7 @@ export default function Home() {
     displayState,
     reviewPly,
     coachViewedPly,
+    turn,
     moves,
     engineScoreWhite,
     t,
@@ -298,42 +298,60 @@ export default function Home() {
     } satisfies Record<Color, number>;
   }, [materialTotals]);
   const shownFiles = isFlipped ? [...files].reverse() : files;
-  const shownRanks = isFlipped ? [...ranks].reverse() : ranks;  const topTrayColor: Color = isFlipped ? "w" : "b";
+  const shownRanks = isFlipped ? [...ranks].reverse() : ranks;
+  const topTrayColor: Color = isFlipped ? "w" : "b";
   const bottomTrayColor: Color = isFlipped ? "b" : "w";
   const currentTurn = displayState.turnToMove;
+  const autoEnabled = autoReply && phase === "playing";
+  const autoSide = autoEnabled ? (humanSide === "w" ? "b" : "w") : currentTurn;
+  const autoLabel = t(autoEnabled ? "action.stopAutoFor" : "action.autoFor", { side: t(sideKey(autoSide)) });
+  const toggleAutoPlay = () => {
+    if (phase !== "playing" || reviewPly !== null) return;
+    autoSearchFenRef.current = null;
+    if (autoReply) {
+      // A one-off AI move requested for the human side is independent of auto-play.
+      if (currentTurn === autoSide && engineState === "thinking") {
+        stopEngine();
+        setMessage("");
+      }
+      setAutoReply(false);
+      return;
+    }
+    if (engineState !== "ready") return;
+    setSelectedSquare(null);
+    setHumanSide(currentTurn === "w" ? "b" : "w");
+    setAutoReply(true);
+  };
   const canUndo = moves.length > 0;
   const canRedo = redoTurns.length > 0;
   const canReviewBack = moves.length > 0 && (reviewPly ?? moves.length) > 0;
   const canReviewForward = reviewPly !== null;
-  const winChances = useMemo(() => {
-    const chess = chessRef.current;
-    if (reviewPly === null && phase === "over" && chess?.isCheckmate()) {
-      return chess.turn() === "w" ? { w: 0, b: 100 } : { w: 100, b: 0 };
+  const chanceScore = phase === "playing" && reviewPly === null
+    ? searchScoreWhite ?? engineScoreWhite
+    : null;
+  const whiteChance = useMemo(() => {
+    if (phase === "over" && reviewPly === null) {
+      if (displayState.checkmate) return currentTurn === "w" ? 0 : 100;
+      return 50;
     }
-    if (reviewPly === null && phase === "over" && chess?.isDraw()) return { w: 50, b: 50 };
-
-    if (reviewPly === null && phase !== "setup" && engineScoreWhite?.mate !== undefined) {
-      if (engineScoreWhite.mate > 0) return { w: 99, b: 1 };
-      if (engineScoreWhite.mate < 0) return { w: 1, b: 99 };
-      return { w: 50, b: 50 };
+    if (chanceScore?.mate !== undefined) {
+      return chanceScore.mate > 0 ? 99 : chanceScore.mate < 0 ? 1 : 50;
     }
-
-    const centipawns =
-      reviewPly === null && phase !== "setup" && engineScoreWhite?.cp !== undefined
-        ? engineScoreWhite.cp
-        : materialDelta.w * 100;
-    const rawWhite = 100 / (1 + Math.exp(-centipawns / 240));
-    const white = Math.max(1, Math.min(99, Math.round(rawWhite)));
-    return { w: white, b: 100 - white };
-  }, [engineScoreWhite, materialDelta, moves, phase, reviewPly]);
-  const chanceSource =
-    reviewPly !== null
-      ? t("chance.review", { ply: reviewPly, total: moves.length })
-      : phase === "over"
-        ? t("chance.result")
-        : phase !== "setup" && engineScoreWhite
-          ? t("chance.engine")
-          : t("chance.material");
+    const centipawns = chanceScore?.cp ?? materialDelta.w * 100;
+    const estimate = 100 / (1 + Math.exp(-centipawns / 240));
+    return Math.max(1, Math.min(99, estimate));
+  }, [chanceScore, currentTurn, displayState.checkmate, materialDelta.w, phase, reviewPly]);
+  const chanceSource = phase === "over" && reviewPly === null
+    ? t("chance.result")
+    : chanceScore ? t("chance.engine") : t("chance.material");
+  const chanceBar = (
+    <WinChanceBar
+      whiteChance={whiteChance}
+      source={chanceSource}
+      turn={phase === "playing" || reviewPly !== null ? currentTurn : null}
+      moveCount={phase === "playing" && reviewPly === null ? moves.length : null}
+    />
+  );
   const legalTargets = useMemo(() => {
     const chess = chessRef.current;
     if (!chess || phase !== "playing" || !selectedSquare || reviewPly !== null || engineState === "thinking") {
@@ -352,16 +370,6 @@ export default function Home() {
   const statusMessage = useCallback(
     (loc: Locale): string => {
       const chess = chessRef.current;
-      // 挂载后语言探测会重跑本派生，恢复来源标记让分享消息不被回合提示冲掉；
-      // 对局继续（着法数变化）后标记自然过期
-      const restored = restoredInfoRef.current;
-      if (restored && chess && chess.history({ verbose: true }).length === restored.count) {
-        const locT: TranslateFn = (k, p) => translate(loc, k, p);
-        if (chess.isGameOver()) return describeEnding(chess, locT);
-        return restored.count > 0
-          ? translate(loc, "msg.sharedRestored", { count: restored.count })
-          : translate(loc, "msg.sharedPosition");
-      }
       if ((phase === "over" || phase === "playing") && chess?.isGameOver()) {
         const locT: TranslateFn = (k, p) => translate(loc, k, p);
         return describeEnding(chess, locT);
@@ -370,29 +378,31 @@ export default function Home() {
         if (Object.keys(board).length === 0) return translate(loc, "msg.cleared");
         return translate(loc, isStandardSetup ? "msg.loadedStandard" : "msg.backToSetup");
       }
-      const turnNow = chess?.turn() ?? turn;
-      return translate(loc, "msg.simulateTurn", { side: translate(loc, sideKey(turnNow)) });
+      return "";
     },
-    [board, isStandardSetup, phase, turn],
+    [board, isStandardSetup, phase],
   );
   useEffect(() => {
     setMessage(statusMessage(locale));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locale]);
 
-  // 移动端着法横条：新着法落子后滚到最右侧
-  useEffect(() => {
+  const alignMoveStrip = useCallback(() => {
     const el = moveStripRef.current;
-    if (el) el.scrollLeft = el.scrollWidth;
-  }, [moves]);
+    if (!el) return;
+    if (reviewPly === null) {
+      el.scrollLeft = el.scrollWidth;
+    } else if (reviewPly === 0) {
+      el.scrollLeft = 0;
+    } else {
+      const current = el.children[reviewPly - 1]?.getBoundingClientRect();
+      const bounds = el.getBoundingClientRect();
+      if (current && current.left < bounds.left) el.scrollLeft += current.left - bounds.left;
+      if (current && current.right > bounds.right) el.scrollLeft += current.right - bounds.right;
+    }
+  }, [reviewPly]);
+  useEffect(alignMoveStrip, [alignMoveStrip, moves]);
 
-  // 移动端：推演开始自动展开聊天面板（与棋盘共存），回到布局自动收起
-  useEffect(() => {
-    if (!coachMobile) return;
-    setCoachOpen(phase === "playing" || phase === "over");
-  }, [phase, coachMobile]);
-
-  // 棋盘高度：优先恢复用户上次拖动的值，否则默认视口高的 1/3（钳制在范围内）
   useEffect(() => {
     let saved: number | null = null;
     try {
@@ -402,18 +412,19 @@ export default function Home() {
     } catch {
       // localStorage 不可用（私密模式等），走默认值
     }
-    setBoardHeight(clampBoardHeight(saved ?? window.innerHeight / 3));
+    setBoardHeight(saved);
   }, []);
 
-  const changeBoardHeight = useCallback((value: number) => {
-    const next = clampBoardHeight(value);
+  const changeBoardHeight = (value: number | null) => {
+    const next = value === null ? null : clampBoardHeight(value);
     setBoardHeight(next);
     try {
-      window.localStorage.setItem(BOARD_HEIGHT_KEY, String(next));
+      if (next === null) window.localStorage.removeItem(BOARD_HEIGHT_KEY);
+      else window.localStorage.setItem(BOARD_HEIGHT_KEY, String(next));
     } catch {
       // 写入失败只影响下次恢复，本次拖动仍然生效
     }
-  }, []);
+  };
 
   // ---- 分享链接：把整局编码进 GET 参数（fen + m + w + mt），接收方打开直接续下 ----
 
@@ -441,9 +452,8 @@ export default function Home() {
       const history = chess.history({ verbose: true }) as Move[];
       const last = history.at(-1);
       setAutoReply(false);
-    autoSearchFenRef.current = null;
-    stopEngine();
-      restoredInfoRef.current = { count: history.length };
+      autoSearchFenRef.current = null;
+      stopEngine();
       startingPositionRef.current = {
         fen: shared.fen,
         board: startingBoard,
@@ -453,6 +463,8 @@ export default function Home() {
       };
       chessRef.current = chess;
       setMoveTime(shared.moveTime);
+      setTurn(startChess.turn());
+      setIsStandardSetup(startingPositionRef.current.isStandard);
       setBoard(chessToBoard(chess));
       setMoves(history);
       setRedoTurns([]);
@@ -461,16 +473,9 @@ export default function Home() {
       setSelectedPiece(null);
       setSelectedSquare(null);
       setPhase(chess.isGameOver() ? "over" : "playing");
-      setCoachOpen(true);
       setEngineScoreWhite(null);
       setEvaluation(t("msg.evalWaiting"));
-      setMessage(
-        chess.isGameOver()
-          ? describeEnding(chess, t)
-          : history.length > 0
-            ? t("msg.sharedRestored", { count: history.length })
-            : t("msg.sharedPosition"),
-      );
+      setMessage(chess.isGameOver() ? describeEnding(chess, t) : "");
     } catch {
       window.history.replaceState(null, "", window.location.pathname);
       setMessage(t("msg.sharedInvalid"));
@@ -531,7 +536,6 @@ export default function Home() {
           copied = false;
         }
       }
-      setMessage(copied ? t("msg.shareCopied") : t("msg.shareCopyFail"));
       setShareFeedback(copied ? t("msg.shareCopied") : t("msg.shareCopyFail"));
     },
     [t, sharePositionKey],
@@ -586,7 +590,8 @@ export default function Home() {
 
   const moveSetupPiece = (from: Square, to: Square) => {
     const moving = board[from];
-    if (!moving) return;
+    if (!moving || phase !== "setup" || from === to) return;
+    setSelectedPiece(null);
     if (moving.type === "p" && (to[1] === "1" || to[1] === "8")) {
       setMessage(t("msg.pawnRankMove"));
       return;
@@ -614,6 +619,7 @@ export default function Home() {
       if (selectedSquare) {
         if (selectedSquare === square) {
           setSelectedSquare(null);
+          setMessage(t("tray.cancelled"));
           return;
         }
         moveSetupPiece(selectedSquare, square);
@@ -660,6 +666,8 @@ export default function Home() {
     }
     try {
       const move = chess.move({ from: selectedSquare, to: square, promotion: "q" });
+      // A newly played move resumes replies even if it reproduces an undone position.
+      autoSearchFenRef.current = null;
       setRedoTurns([]);
       setReviewPly(null);
       setBoard(chessToBoard(chess));
@@ -672,7 +680,7 @@ export default function Home() {
         setPhase("over");
         setMessage(describeEnding(chess, t));
       } else {
-        setMessage(t("msg.simulateTurn", { side: t(sideKey(chess.turn())) }));
+        setMessage("");
       }
     } catch {
       setMessage(t("msg.moveValidateFail"));
@@ -691,9 +699,9 @@ export default function Home() {
       };
       const chess = new Chess(boardToFen(board, turn, isStandardSetup ? "KQkq" : "-"));
       chessRef.current = chess;
-      setAutoReply(false);
-    autoSearchFenRef.current = null;
-    stopEngine();
+      setCoachOpen(false);
+      autoSearchFenRef.current = null;
+      stopEngine();
       setMoves([]);
       setRedoTurns([]);
       setReviewPly(null);
@@ -701,13 +709,12 @@ export default function Home() {
       setSelectedPiece(null);
       setSelectedSquare(null);
       setPhase(chess.isGameOver() ? "over" : "playing");
-      setCoachOpen(true);
       setEngineScoreWhite(null);
       setEvaluation(t("msg.evalWaiting"));
       if (chess.isGameOver()) {
         setMessage(describeEnding(chess, t));
       } else {
-        setMessage(t("msg.simulateTurn", { side: t(sideKey(chess.turn())) }));
+        setMessage("");
       }
     } catch {
       setMessage(t("msg.initFailed"));
@@ -715,7 +722,6 @@ export default function Home() {
   };
 
   const reset = () => {
-    setAutoReply(false);
     autoSearchFenRef.current = null;
     stopEngine();
     chessRef.current = null;
@@ -735,6 +741,7 @@ export default function Home() {
   };
 
   const editAgain = () => {
+    setCoachOpen(false);
     setAutoReply(false);
     autoSearchFenRef.current = null;
     stopEngine();
@@ -761,6 +768,7 @@ export default function Home() {
   };
 
   const editFromCurrentPosition = () => {
+    setCoachOpen(false);
     setAutoReply(false);
     autoSearchFenRef.current = null;
     stopEngine();
@@ -791,11 +799,10 @@ export default function Home() {
       return;
     }
 
-    setAutoReply(false);
-    autoSearchFenRef.current = null;
     stopEngine();
     const last = moves.at(-1);
     const undone = chess.undo();
+    autoSearchFenRef.current = chess.fen();
     const undoneMoves = undone ? [Object.assign(undone, { playedBy: last?.playedBy })] : [];
     const history = moves.slice(0, -1);
     const previous = history.at(-1);
@@ -810,7 +817,7 @@ export default function Home() {
     setPhase("playing");
     setEngineScoreWhite(null);
     setEvaluation(t("msg.evalWaitingReeval"));
-    setMessage(t("msg.undone"));
+    setMessage("");
   };
 
   const redoLastTurn = () => {
@@ -821,8 +828,6 @@ export default function Home() {
       return;
     }
 
-    setAutoReply(false);
-    autoSearchFenRef.current = null;
     stopEngine();
     let replayed = 0;
     try {
@@ -839,6 +844,7 @@ export default function Home() {
       return;
     }
 
+    autoSearchFenRef.current = chess.fen();
     const history = [...moves, ...redoTurn];
     const latest = history.at(-1);
     setRedoTurns(redoTurns.slice(0, -1));
@@ -853,13 +859,12 @@ export default function Home() {
     setMessage(
       chess.isGameOver()
         ? describeEnding(chess, t)
-        : t("msg.redoneTurn"),
+        : "",
     );
   };
 
   const reviewPreviousMove = () => {
-    setAutoReply(false);
-    autoSearchFenRef.current = null;
+    autoSearchFenRef.current = chessRef.current?.fen() ?? null;
     stopEngine();
     const currentPly = reviewPly ?? moves.length;
     if (currentPly <= 0) {
@@ -885,10 +890,7 @@ export default function Home() {
     setSelectedSquare(null);
     if (nextPly >= moves.length) {
       setReviewPly(null);
-      const latest = moves.at(-1);
-      setMessage(
-        latest ? t("msg.backToCurrent", { move: moveLabel(latest, t) }) : t("msg.backToCurrentPlain"),
-      );
+      setMessage(statusMessage(locale));
       return;
     }
     setReviewPly(nextPly);
@@ -896,7 +898,6 @@ export default function Home() {
   };
 
   const loadStandardPosition = () => {
-    setAutoReply(false);
     autoSearchFenRef.current = null;
     stopEngine();
     chessRef.current = null;
@@ -917,8 +918,9 @@ export default function Home() {
   };
 
   const returnPieceToTray = (square: Square | null) => {
-    if (!square || phase !== "setup") return;
+    if (!square || phase !== "setup" || !board[square]) return;
     const piece = board[square];
+    setSelectedPiece(null);
     setBoard((current) => {
       const next = { ...current };
       delete next[square];
@@ -927,22 +929,93 @@ export default function Home() {
     setIsStandardSetup(false);
     setEngineScoreWhite(null);
     setSelectedSquare(null);
-    if (piece)
-      setMessage(
-        t("msg.returnedToTray", { color: t(colorKey(piece.color)), name: t(pieceKey(piece.type)) }),
-      );
+    setMessage(t("msg.returnedToTray", { color: t(colorKey(piece.color)), name: t(pieceKey(piece.type)) }));
   };
 
+  const settingUp = phase === "setup";
+  const mobile = useMediaQuery("(max-width: 759px)");
+  const topbarRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const header = topbarRef.current;
+    const board = boardRef.current;
+    if (!mobile || !header || !board) return;
+
+    // Starting or resetting from below the fold should leave the entire board visible.
+    if (board.getBoundingClientRect().top < 0) board.scrollIntoView({ block: "start" });
+    let anchor = window.scrollY;
+    header.toggleAttribute("data-hidden", anchor > 0);
+    const onScroll = () => {
+      // Ignore small movements and the bounce at either end of the page on iOS.
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      const y = Math.max(0, Math.min(window.scrollY, max));
+      if (y !== 0 && Math.abs(y - anchor) < 8) return;
+      header.toggleAttribute("data-hidden", y > anchor);
+      anchor = y;
+    };
+
+    // Finish a short swipe without fighting the user's finger or moving the board offscreen.
+    const settleHeader = () => {
+      const height = header.offsetHeight;
+      if (window.scrollY <= 0 || window.scrollY >= height) return;
+      const hide = header.hasAttribute("data-hidden") && !header.matches(":has(:focus-visible)");
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: hide ? height : 0, behavior: reduced ? "instant" : "smooth" });
+    };
+
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("scrollend", settleHeader);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scrollend", settleHeader);
+      header.removeAttribute("data-hidden");
+    };
+  }, [mobile, settingUp]);
+
   const shareButton = (
-            <button className="share-board-button" disabled={phase === "setup" && Boolean(setupError)}
-              onClick={phase === "setup" ? shareSetupPosition : shareGame}>
-              <span aria-hidden="true">↗</span> {t(phase === "setup" ? "action.shareSetup" : "action.share")}
-            </button>
+    <button className="share-board-button" disabled={settingUp && Boolean(setupError)}
+      onClick={settingUp ? shareSetupPosition : shareGame}>
+      <span aria-hidden="true">↗</span> {t(settingUp ? "action.shareSetup" : "action.share")}
+    </button>
+  );
+
+  const flipButton = (
+    <button
+      className="flip-board-button"
+      onClick={() => setIsFlipped((value) => !value)}
+      aria-label={t("flip.aria")}
+      title={t("flip.title")}
+    >
+      <span className="flip-side-icon" aria-hidden="true">
+        <PieceArt piece={{ color: "w", type: "p" }} className="flip-side-piece" />
+        <b>⇅</b>
+        <PieceArt piece={{ color: "b", type: "p" }} className="flip-side-piece" />
+      </span>
+      <span className="flip-label">{t("flip.label")}</span>
+    </button>
+  );
+
+  const shareResult = (
+    <>
+      {shareFeedback && <div className="share-feedback" role="status">{shareFeedback}</div>}
+      {shareLink && (
+        <div className={`share-link-result${shareExpired ? " expired" : ""}`}>
+          {shareExpired ? (
+            <span role="status">{t("share.expired")}</span>
+          ) : (
+            <details className="share-link-details"><summary>{t("share.show")}</summary><label>
+              <span>{t("share.link")}</span>
+              <input readOnly value={shareLink} onFocus={(event) => event.currentTarget.select()} />
+            </label></details>
+          )}
+        </div>
+      )}
+    </>
   );
 
   return (
-    <main className="app-shell" data-phase={phase}>
-      <header className="topbar">
+    <main className="app-shell" data-phase={phase} data-engine={engineState}>
+      <header ref={topbarRef} className="topbar">
         <a className="brand" href="#" aria-label={t("brand.homeAria")}>
           <span className="brand-mark"><PieceArt piece={{ color: "b", type: "n" }} className="brand-piece" /></span>
           <span>
@@ -950,379 +1023,110 @@ export default function Home() {
             <small>{t("brand.tagline")}</small>
           </span>
         </a>
-        <div className="topbar-tools">
-          <div className="engine-pill" data-state={engineState}>
-            <span className="pulse" />
-            {engineState === "loading" && t("engine.loading")}
-            {engineState === "ready" && t("engine.ready")}
-            {engineState === "thinking" && t("engine.thinking")}
-            {engineState === "error" && t("engine.error")}
-          </div>
-          <LanguageToggle />
-          <AiCoachEntry
-            open={coachOpen}
-            docked={coachDocked}
-            onToggle={() => setCoachOpen((value) => !value)}
-          />
-        </div>
-      </header>
-
-      <section className="hero">
-        <div>
-          <p className="eyebrow">{t("hero.eyebrow")}</p>
-          <h1>{t("hero.titleLead")}<em>{t("hero.titleEm")}</em></h1>
-          <p className="hero-copy">{t("hero.copy")}</p>
-        </div>
-        <div className="stepper" aria-label={t("stepper.aria")}>
-          {[
-            ["01", t("stepper.place")],
-            ["02", t("stepper.side")],
-            ["03", t("stepper.start")],
-          ].map(([number, label], index) => (
-            <div className={phase === "setup" ? (index === 0 ? "active" : "") : index === 2 ? "active" : ""} key={number}>
-              <span>{number}</span>
-              <small>{label}</small>
+        {settingUp ? (
+          <>
+            <h1>{t("hero.titleLead")}<em>{t("hero.titleEm")}</em></h1>
+            <div className="topbar-tools">
+              <div className="engine-pill" data-state={engineState}>
+                <span className="pulse" />
+                {engineState === "loading" && t("engine.loading")}
+                {engineState === "ready" && t("engine.ready")}
+                {engineState === "thinking" && t("engine.thinking")}
+                {engineState === "error" && t("engine.error")}
+              </div>
+              <LanguageToggle />
+              <AiCoachEntry
+                open={coachOpen}
+                docked={coachDocked}
+                onToggle={() => setCoachOpen((value) => !value)}
+              />
             </div>
-          ))}
-        </div>
-      </section>
+          </>
+        ) : (
+          <button type="button" className="game-more" aria-haspopup="dialog"
+            onClick={() => {
+              gameDialogRef.current?.showModal();
+              alignMoveStrip();
+            }}>
+            {t("action.more")}
+          </button>
+        )}
+      </header>
 
       <section
         style={{ "--coach-width": `${coachWidth}px` } as CSSProperties}
-        className={`workspace${coachOpen && coachDocked ? " with-coach" : ""}${coachOpen && !coachDocked ? " coach-open" : ""}`}
+        className={`workspace${coachOpen && coachDocked ? " with-coach" : ""}`}
       >
-        {/* 移动端推演态：开局配置折叠成摘要条，点「重新配置」才能修改 */}
-        {phase !== "setup" && (
-          <div className="config-summary-bar">
-            <div className="summary-chips">
-              <span className="summary-chip acid">
-                {t("mode.manual")}
-              </span>
-              <span className="summary-chip">
-                {(startingPositionRef.current?.turn ?? turn) === "w"
-                  ? t("summary.whiteFirst")
-                  : t("summary.blackFirst")}
-              </span>
-              <span className="summary-chip">
-                {t("summary.time", { seconds: (moveTime / 1000).toFixed(1) })}
-              </span>
-              <span className="summary-chip">
-                {startingPositionRef.current?.isStandard === false
-                  ? t("summary.customLayout")
-                  : t("summary.standardLayout")}
-              </span>
-            </div>
-            <button
-              type="button"
-              className="summary-reconfig"
-              aria-expanded={reconfigOpen}
-              aria-haspopup="menu"
-              onClick={() => setReconfigOpen((value) => !value)}
-            >
-              {t("summary.reconfig")}
-            </button>
-            {reconfigOpen && (
-              <>
-                <div
-                  className="summary-menu-backdrop"
-                  onClick={() => setReconfigOpen(false)}
-                  aria-hidden="true"
-                />
-                <div className="summary-menu" role="menu">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setReconfigOpen(false);
-                      editAgain();
-                    }}
-                  >
-                    {t("action.resetSetup")}
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setReconfigOpen(false);
-                      editFromCurrentPosition();
-                    }}
-                  >
-                    {t("action.resetFromCurrent")}
-                  </button>
+        <div className="board-column" ref={boardRef}
+          style={boardHeight === null ? undefined : { "--board-user-height": `${boardHeight}px` } as CSSProperties}
+        >
+          <ChessBoard
+            shownRanks={shownRanks}
+            shownFiles={shownFiles}
+            displayBoard={displayBoard}
+            selectedSquare={selectedSquare}
+            displayLastMove={displayLastMove}
+            legalTargets={legalTargets}
+            phase={phase}
+            reviewPly={reviewPly}
+            onSquareClick={handleSquareClick}
+            onReturnPiece={returnPieceToTray}
+            onMoveSetupPiece={moveSetupPiece}
+            onPlacePiece={placePiece}
+          />
+        </div>
+
+        <aside className={`control-panel ${phase}`}>
+          {(settingUp || reviewPly !== null || phase === "over") && (
+            <div className="turn-banner">
+              <div role="status" lang={locale}>
+                <h2>{settingUp ? t("turn.setup") : reviewPly !== null ? t("action.review") : t("turn.over")}</h2>
+                {message && <small>{message}</small>}
+              </div>
+              {settingUp && flipButton}
+              {reviewPly !== null && (
+                <div className="review-banner">
+                  <button onClick={() => {
+                    setReviewPly(null);
+                    setSelectedSquare(null);
+                    setMessage(statusMessage(locale));
+                  }}>{t("action.returnLive")}</button>
                 </div>
-              </>
-            )}
-          </div>
-        )}
-
-        <div className="board-column">
-          <div className="turn-banner">
-            <div>
-              <span className={`turn-dot ${currentTurn}`} />
-              <strong>
-                {phase === "setup"
-                  ? t("turn.setup")
-                  : phase === "over"
-                    ? t("turn.over")
-                    : t("turn.current", { side: t(sideKey(displayState.turnToMove)) })}
-              </strong>
-              <small>{message}</small>
+              )}
             </div>
-            <button
-              className="flip-board-button"
-              onClick={() => setIsFlipped((value) => !value)}
-              aria-label={t("flip.aria")}
-              title={t("flip.title")}
-            >
-              <span className="flip-side-icon" aria-hidden="true">
-                <PieceArt piece={{ color: "w", type: "p" }} className="flip-side-piece" />
-                <b>⇅</b>
-                <PieceArt piece={{ color: "b", type: "p" }} className="flip-side-piece" />
-              </span>
-              <span className="flip-label">{t("flip.label")}</span>
-            </button>
-          </div>
+          )}
 
-          {phase === "setup" && (
-            <div className="board-preset-bar">
-              <span>
-                <strong>{t("preset.title")}</strong>
-                <small>{t("preset.hint")}</small>
-              </span>
-              <div className="setup-presets" aria-label={t("preset.title")}>
+          {settingUp ? (
+            <div className="setup-config">
+              <div className="setup-presets" role="group" aria-label={t("preset.title")}>
                 <button className="ghost-button" onClick={reset}>{t("preset.empty")}</button>
                 <button className="standard-setup-button" onClick={loadStandardPosition}>
                   <PieceArt piece={{ color: "b", type: "p" }} className="preset-piece" />
                   {t("preset.standard")}
                 </button>
               </div>
-            </div>
-          )}
 
-          {phase === "setup" && (
-            <PieceTray
-              color={topTrayColor}
-              placement="top"
-              phase={phase}
-              selectedSquare={selectedSquare}
-              board={board}
-              selectedPiece={selectedPiece}
-              counts={counts}
-              onSelectPiece={setSelectedPiece}
-              onClearSelection={() => setSelectedSquare(null)}
-              onReturnPiece={returnPieceToTray}
-              onMessage={setMessage}
-            />
-          )}
-
-          <div
-            className="board-area"
-            style={
-              // 滑杆高度仅移动端推演态消费（见 globals.css）；桌面端不注入，避免棋盘被压矮盖住按钮行
-              phase !== "setup" && boardHeight !== null
-                ? ({ "--board-user-height": `${boardHeight}px` } as CSSProperties)
-                : undefined
-            }
-          >
-            <ChessBoard
-              shownRanks={shownRanks}
-              shownFiles={shownFiles}
-              displayBoard={displayBoard}
-              board={board}
-              selectedSquare={selectedSquare}
-              displayLastMove={displayLastMove}
-              legalTargets={legalTargets}
-              phase={phase}
-              reviewPly={reviewPly}
-              onSquareClick={handleSquareClick}
-              onSelectSquare={setSelectedSquare}
-              onClearPiece={() => setSelectedPiece(null)}
-              onMoveSetupPiece={moveSetupPiece}
-              onPlacePiece={placePiece}
-            />
-          </div>
-
-          {phase !== "setup" && (
-            <div className="board-resize">
-              <span>{t("resize.label")}</span>
-              <input
-                className="range"
-                type="range"
-                min={BOARD_HEIGHT_MIN}
-                max={BOARD_HEIGHT_MAX}
-                step={5}
-                value={boardHeight ?? 285}
-                aria-label={t("resize.aria")}
-                title={t("resize.label")}
-                onChange={(event) => changeBoardHeight(Number(event.target.value))}
-              />
-            </div>
-          )}
-
-          {phase === "setup" && (
-            <PieceTray
-              color={bottomTrayColor}
-              placement="bottom"
-              phase={phase}
-              selectedSquare={selectedSquare}
-              board={board}
-              selectedPiece={selectedPiece}
-              counts={counts}
-              onSelectPiece={setSelectedPiece}
-              onClearSelection={() => setSelectedSquare(null)}
-              onReturnPiece={returnPieceToTray}
-              onMessage={setMessage}
-            />
-          )}
-
-          <div className="board-controls">
-            {shareFeedback && <div className="share-feedback" role="status">{shareFeedback}</div>}
-            {reviewPly !== null && (
-              <div className="review-banner" role="status">
-                <span>{t("review.active", { ply: reviewPly, total: moves.length })}</span>
-                <button onClick={() => { setReviewPly(null); setSelectedSquare(null); setMessage(t("msg.backToCurrentPlain")); }}>{t("action.returnLive")}</button>
+              <div className="piece-trays">
+                {([topTrayColor, bottomTrayColor]).map((color, index) => (
+                  <PieceTray
+                    key={color}
+                    color={color}
+                    placement={index === 0 ? "top" : "bottom"}
+                    phase={phase}
+                    selectedSquare={selectedSquare}
+                    board={board}
+                    selectedPiece={selectedPiece}
+                    counts={counts}
+                    onSelectPiece={setSelectedPiece}
+                    onClearSelection={() => setSelectedSquare(null)}
+                    onReturnPiece={returnPieceToTray}
+                    onMessage={setMessage}
+                  />
+                ))}
               </div>
-            )}
-          {phase !== "setup" && <div className="auto-reply-controls">
-            <label className="auto-reply-toggle">
-              <input type="checkbox" role="switch" checked={autoReply} disabled={phase !== "playing" || reviewPly !== null}
-                onChange={(event) => { stopEngine(); autoSearchFenRef.current = null; setAutoReply(event.target.checked); setSelectedSquare(null); }} />
-              {t("autoReply.label")}
-            </label>
-            <label>{t("autoReply.side")}
-              <select value={humanSide} aria-label={t("autoReply.side")}
-                onChange={(event) => { stopEngine(); autoSearchFenRef.current = null; setHumanSide(event.target.value as Color); setSelectedSquare(null); }}>
-                <option value="w">{t("side.white")}</option>
-                <option value="b">{t("side.black")}</option>
-              </select>
-            </label>
-            <small>{t("autoReply.hint")}</small>
-          </div>}
-          <div className="board-primary-actions">
-            {phase !== "setup" && (
-              <button className="ai-step-button" disabled={phase !== "playing" || reviewPly !== null || engineState !== "ready"}
-                onClick={() => { setSelectedSquare(null); makeEngineMove(); }}>
-                {engineState === "thinking" ? t("engine.thinking") : t("action.aiStepFor", { side: t(sideKey(currentTurn)) })}
-              </button>
-            )}
-            {phase !== "setup" && <div className="primary-history">
-                    <button className="history-button undo-button" disabled={!canUndo} onClick={undoLastTurn}>
-                      <span className="history-icon" aria-hidden="true">↶</span>
-                      <span>{t("action.undo")}</span>
-                    </button>
-                    <button className="history-button redo-button" disabled={!canRedo} onClick={redoLastTurn}>
-                      <span className="history-icon" aria-hidden="true">↷</span>
-                      <span>{t("action.redo")}</span>
-                    </button>
-            </div>}
-            {phase === "setup" && shareButton}
-          </div>
-
-          {phase !== "setup" && (
-            <div className="board-actions">
-              <div className="play-actions">
-                <div className="history-action-group">
-                  <small>{t("action.review")}</small>
-                  <div className="history-action-row">
-                    <button className="history-button review-button" disabled={!canReviewBack} onClick={reviewPreviousMove}>
-                      <span className="history-icon compact" aria-hidden="true">←</span>
-                      <span>{t("action.prev")}</span>
-                    </button>
-                    <button className="history-button review-button" disabled={!canReviewForward} onClick={reviewNextMove}>
-                      <span>{t("action.next")}</span>
-                      <span className="history-icon compact" aria-hidden="true">→</span>
-                    </button>
-                  </div>
-                </div>
-                {shareButton}
-                <details className="position-reset-actions compact"><summary>{t("action.more")}</summary>
-                  <button className="ghost-button" onClick={editAgain}>{t("action.resetSetup")}</button>
-                  <button className="ghost-button current-position-button" onClick={editFromCurrentPosition}>
-                    {t("action.resetFromCurrent")}
-                  </button>
-                </details>
-              </div>
-              <span>{reviewPly === null ? t("review.idle") : t("review.active", { ply: reviewPly, total: moves.length })}</span>
-            </div>
-          )}
-
-          {shareLink && (
-            <div className={`share-link-result${shareExpired ? " expired" : ""}`}>
-              {shareExpired ? (
-                <span role="status">{t("share.expired")}</span>
-              ) : (
-                <details className="share-link-details"><summary>{t("share.show")}</summary><label>
-                  <span>{t("share.link")}</span>
-                  <input readOnly value={shareLink} onFocus={(event) => event.currentTarget.select()} />
-                </label></details>
-              )}
-            </div>
-          )}
-
-          </div>
-
-          <section className="board-insights">
-
-          <PositionDashboard
-            placement="board"
-            dashboardCounts={dashboardCounts}
-            materialDelta={materialDelta}
-            winChances={winChances}
-            chanceSource={chanceSource}
-          />
-          </section>
-        </div>
-
-        <aside className={`control-panel ${phase}`}>
-          <div className="control-heading">
-            <span className="tiny-label">{t("panel.configLabel")}</span>
-            <h2>{phase === "setup" ? t("panel.setupHeading") : t("panel.statusHeading")}</h2>
-          </div>
-
-          {phase === "setup" && (
-            selectedSquare && board[selectedSquare] ? (
-              <div className="selection-toolbar" aria-live="polite">
-                <span className="selection-piece">
-                  <PieceArt piece={board[selectedSquare]} className="selection-piece-art" />
-                </span>
-                <div>
-                  <strong>{t("select.selected", { square: selectedSquare })}</strong>
-                  <small>{t("select.hint")}</small>
-                </div>
-                <button
-                  className="cancel-button"
-                  onClick={() => {
-                    setSelectedSquare(null);
-                    setMessage(t("msg.cancelSelectContinue"));
-                  }}
-                  aria-label={t("select.cancelAria")}
-                >
-                  ×
-                </button>
-                <button className="return-button" onClick={() => returnPieceToTray(selectedSquare)}>{t("select.return")}</button>
-              </div>
-            ) : (
-              <div className="edit-hint-card">
-                <strong>{t("editHint.title")}</strong>
-                <small>{t("editHint.body")}</small>
-              </div>
-            )
-          )}
-
-          <PositionDashboard
-            placement="control"
-            dashboardCounts={dashboardCounts}
-            materialDelta={materialDelta}
-            winChances={winChances}
-            chanceSource={chanceSource}
-          />
-
-          {phase === "setup" ? (
-            <div className="setup-config">
-              <p className="manual-play-hint">{t("mode.help")}</p>
 
               <fieldset>
-                <legend>{t("config.turnLegend")}</legend>
+                <legend className="sr-only">{t("config.turnLegend")}</legend>
                 <div className="turn-options">
                   <label>
                     <input type="radio" name="turn" checked={turn === "w"} onChange={() => setTurn("w")} />
@@ -1334,66 +1138,150 @@ export default function Home() {
                   </label>
                 </div>
               </fieldset>
-
-              <fieldset>
-                <div className="range-label">
-                  <legend>{t("config.timeLegend")}</legend>
-                  <output>{t("config.timeValue", { seconds: (moveTime / 1000).toFixed(1) })}</output>
-                </div>
-                <input
-                  className="range"
-                  type="range"
-                  min="400"
-                  max="3000"
-                  step="200"
-                  value={moveTime}
-                  onChange={(event) => setMoveTime(Number(event.target.value))}
-                />
-                <div className="range-scale"><span>{t("config.timeFast")}</span><span>{t("config.timeDeep")}</span></div>
-              </fieldset>
-
-              <div className={`validation ${setupError ? "warning" : "ok"}`}>
-                <span>{setupError ? "!" : "✓"}</span>
-                <div>
-                  <strong>{setupError ? t("validate.notReady") : t("validate.ready")}</strong>
-                  <small>{setupError ? t(setupError) : t("validate.ok")}</small>
-                </div>
+              <div className="auto-reply-controls">
+                <label className="auto-reply-toggle" title={t("autoReply.hint")}>
+                  <input type="checkbox" role="switch" checked={autoReply}
+                    onChange={(event) => setAutoReply(event.target.checked)} />
+                  {t("autoReply.label")}
+                </label>
+                <label>{t("autoReply.side")}
+                  <select value={humanSide} disabled={!autoReply} aria-label={t("autoReply.side")}
+                    onChange={(event) => setHumanSide(event.target.value as Color)}>
+                    <option value="w">{t("side.white")}</option>
+                    <option value="b">{t("side.black")}</option>
+                  </select>
+                </label>
               </div>
+              <label className="time-control">
+                {t("config.timeLegend")}
+                <input className="range" type="range" min="400" max="3000" step="200" value={moveTime}
+                  onChange={(event) => setMoveTime(Number(event.target.value))} />
+                <output>{t("config.timeValue", { seconds: (moveTime / 1000).toFixed(1) })}</output>
+              </label>
 
-              <button
-                className="start-button"
-                disabled={Boolean(setupError) || engineState === "loading" || engineState === "error"}
-                onClick={startGame}
-              >
-                {t("start.label")} <span>→</span>
-              </button>
-
-
+              <div className={`validation ${setupError ? "warning" : "ok"}`} role="status">
+                <span aria-hidden="true">{setupError ? "!" : "✓"}</span>
+                {setupError ? t(setupError) : t("validate.ok")}
+              </div>
+              <div className="board-primary-actions">
+                <button
+                  className="start-button"
+                  disabled={Boolean(setupError) || engineState === "loading" || engineState === "error"}
+                  onClick={startGame}
+                >
+                  {t("start.label")} <span>→</span>
+                </button>
+                {shareButton}
+              </div>
             </div>
           ) : (
-            <div className="play-status">
-              <div className="evaluation-card">
-                <span className="tiny-label">{t("eval.label")}</span>
-                <strong>{evaluation}</strong>
-                <small>{t("eval.note")}</small>
+            <div className="board-controls">
+              {chanceBar}
+              {phase === "playing" && reviewPly === null && engineState !== "thinking" && message && (
+                <small className="play-message" role="status">{message}</small>
+              )}
+              <div className="board-primary-actions">
+                <button className="ai-step-button" disabled={phase !== "playing" || reviewPly !== null || engineState !== "ready"}
+                  aria-label={engineState === "thinking" ? t("engine.thinking") : t("action.aiStepFor", { side: t(sideKey(currentTurn)) })}
+                  onClick={() => { setSelectedSquare(null); makeEngineMove(); }}>
+                  {engineState === "thinking" ? t("action.thinking") : t("action.aiStep")}
+                </button>
+                <button className="ai-auto-button"
+                  aria-pressed={autoEnabled} aria-label={autoLabel} title={autoLabel}
+                  disabled={phase !== "playing" || reviewPly !== null || (!autoEnabled && engineState !== "ready")}
+                  onClick={toggleAutoPlay}>
+                  <PieceArt piece={{ color: autoSide, type: "p" }} className="auto-piece" />
+                  {t(autoEnabled ? "action.stopAuto" : "action.auto")}
+                </button>
+                <button className="history-button undo-button" disabled={!canUndo} onClick={undoLastTurn}>
+                  {t("action.undo")}
+                </button>
+                <button className="history-button redo-button" disabled={!canRedo} onClick={redoLastTurn}>
+                  {t("action.redo")}
+                </button>
+              </div>
+
+              <div className="history-action-row" role="group" aria-label={t("action.review")} title={t("review.idle")}>
+                <button className="history-button review-button" disabled={!canReviewBack} onClick={reviewPreviousMove}>
+                  <span className="history-icon compact" aria-hidden="true">←</span>
+                  <span>{t("action.prev")}</span>
+                </button>
+                <button className="history-button review-button" disabled={!canReviewForward} onClick={reviewNextMove}>
+                  <span>{t("action.next")}</span>
+                  <span className="history-icon compact" aria-hidden="true">→</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {settingUp ? (
+            <>
+              {shareResult}
+              <section className="board-insights">
+                <PositionDashboard
+                  dashboardCounts={dashboardCounts}
+                  materialDelta={materialDelta}
+                >
+                  {chanceBar}
+                </PositionDashboard>
+              </section>
+
+              <div className="board-resize">
+                <label>{t("resize.label")}
+                  <input className="range" type="range" min={BOARD_HEIGHT_MIN} max={BOARD_HEIGHT_MAX} step={5}
+                    value={boardHeight ?? BOARD_HEIGHT_MAX} aria-label={t("resize.aria")}
+                    onChange={(event) => changeBoardHeight(Number(event.target.value))} />
+                </label>
+                <button className="ghost-button" disabled={boardHeight === null} onClick={() => changeBoardHeight(null)}>
+                  {t("resize.auto")}
+                </button>
+              </div>
+            </>
+          ) : (
+            <dialog ref={gameDialogRef} className="game-dialog" aria-label={t("action.more")}>
+              <div className="game-dialog-heading">
+                <strong>{t("action.more")}</strong>
+                <button className="ghost-button" onClick={() => gameDialogRef.current?.close()}>
+                  {t("action.close")}
+                </button>
               </div>
               <div className="move-list">
-                <div className="move-list-heading"><span>{t("moves.heading")}</span><small>{t("moves.count", { count: moves.length })}</small></div>
+                <div className="move-list-heading">
+                  <span>{t("moves.heading")}</span>
+                  <small>{t("moves.count", { count: moves.length })}</small>
+                </div>
                 {moves.length === 0 ? (
                   <p>{t("moves.empty")}</p>
                 ) : (
                   <ol ref={moveStripRef}>
-                    {moves.map((move, index) => <li key={`${move.lan}-${index}`}><span>{index + 1}</span>{moveLabel(move, t)}</li>)}
+                    {moves.map((move, index) => (
+                      <li key={`${move.lan}-${index}`} aria-current={index + 1 === (reviewPly ?? moves.length) ? "step" : undefined}>
+                        <span>{index + 1}</span>{moveLabel(move, t)}
+                      </li>
+                    ))}
                   </ol>
                 )}
               </div>
-              <div className="position-reset-actions panel-actions">
-                <button className="start-button secondary" onClick={editAgain}>{t("action.resetSetup")} <span>↗</span></button>
-                <button className="start-button secondary current-position-button" onClick={editFromCurrentPosition}>
-                  {t("action.resetFromCurrent")} <span>↗</span>
-                </button>
+              {reviewPly === null && phase === "playing" && (
+                <div className="evaluation-card"><strong>{evaluation}</strong><small>{t("eval.note")}</small></div>
+              )}
+              <div className="play-actions">
+                {shareButton}
+                {flipButton}
               </div>
-            </div>
+              {shareResult}
+              {coachAvailable && (
+                <button className="ghost-button" onClick={() => {
+                  gameDialogRef.current?.close();
+                  setCoachOpen(!coachOpen);
+                }}>{t(coachOpen ? "coach.collapse" : "coach.title")}</button>
+              )}
+              <div className="position-reset-actions">
+                <strong>{t("action.endPlay")}</strong>
+                <button className="ghost-button" onClick={editAgain}>{t("action.resetSetup")}</button>
+                <button className="ghost-button" onClick={editFromCurrentPosition}>{t("action.resetFromCurrent")}</button>
+              </div>
+            </dialog>
           )}
         </aside>
 
@@ -1402,19 +1290,22 @@ export default function Home() {
           open={coachOpen}
           docked={coachDocked}
           onClose={() => setCoachOpen(false)}
-          onOpen={() => setCoachOpen(true)}
+          settingsLocked={!settingUp}
+          onConfiguredChange={setCoachAvailable}
           width={coachWidth}
-          onWidthChange={setCoachWidth}
+          onWidthChange={settingUp ? setCoachWidth : undefined}
         />
       </section>
 
-      <footer>
-        <div className="footer-meta">
-          <span>{t("footer.note")}</span>
-          <span>{t("footer.engine")}</span>
-        </div>
-        <DonateButton />
-      </footer>
+      {settingUp && (
+        <footer>
+          <div className="footer-meta">
+            <span>{t("footer.note")}</span>
+            <span>{t("footer.engine")}</span>
+          </div>
+          <DonateButton />
+        </footer>
+      )}
     </main>
   );
 }

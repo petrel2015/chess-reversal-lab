@@ -148,31 +148,25 @@ test("ships the browser engine and removes starter assets", async () => {
   assert.match(page, /t\("preset.standard"\)/);
   assert.match(page, /t\("preset.empty"\)/);
   assert.match(page, /t\("preset.title"\)/);
-  assert.ok(
-    html.indexOf('class="setup-presets"') < html.indexOf('class="board-wrap"'),
-    "board presets should appear above the board",
-  );
+  const boardIndex = html.indexOf('class="board-wrap"');
+  const controlsIndex = html.indexOf('class="control-panel setup"');
+  assert.ok(boardIndex > 0 && controlsIndex > boardIndex);
+  for (const name of ["setup-presets", "piece-trays", "turn-options", "start-button", "share-board-button"]) {
+    assert.ok(html.indexOf('class="' + name + '"') > controlsIndex, name + " belongs in the shared panel");
+  }
   assert.match(page, /const topTrayColor: Color = isFlipped \? "w" : "b"/);
   assert.match(page, /const bottomTrayColor: Color = isFlipped \? "b" : "w"/);
   assert.match(html, /class="board-piece-tray top/);
   assert.match(html, /class="board-piece-tray bottom/);
   assert.doesNotMatch(page, /className=\{`piece-panel/);
-  assert.match(css, /\.board-piece-tray \.piece-grid/);
-  assert.match(css, /\.setup-presets\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
-  assert.match(css, /\.board-preset-bar \.setup-presets > button\s*\{[\s\S]*?height:\s*42px/);
   assert.match(html, /双方子力与胜率/);
   assert.match(page, /t\("chance.engine"\)/);
   assert.match(html, /胜率估计/);
   assert.match(page, /const materialDelta = useMemo/);
   assert.match(page, /b: whiteLead === 0 \? 0 : -whiteLead/);
   assert.match(positionDashboardSrc, /t\("dash.materialDelta", \{ value: formatMaterialDelta\(materialDelta\[color\]\) \}\)/);
-  assert.match(html, /class="position-dashboard control-dashboard"/);
-  assert.match(html, /class="position-dashboard board-dashboard"/);
-  assert.match(css, /\.board-dashboard\s*\{[\s\S]*?display:\s*none/);
-  assert.ok(
-    page.indexOf('className="control-panel"') < page.indexOf('className="selection-toolbar"'),
-    "selected-piece controls should live in the right control panel",
-  );
+  assert.equal(html.match(/class="position-dashboard"/g)?.length, 1);
+  assert.ok(html.indexOf('class="position-dashboard"') > html.indexOf('class="start-button"'));
   assert.match(page, /const undoLastTurn =/);
   assert.match(page, /const redoLastTurn =/);
   assert.match(page, /const reviewPreviousMove =/);
@@ -183,8 +177,7 @@ test("ships the browser engine and removes starter assets", async () => {
   assert.match(page, /disabled=\{!canRedo\}/);
   assert.match(page, /disabled=\{!canReviewBack\}/);
   assert.match(page, /disabled=\{!canReviewForward\}/);
-  assert.match(page, /className="history-icon" aria-hidden="true">↶/);
-  assert.match(page, /className="history-icon" aria-hidden="true">↷/);
+  assert.doesNotMatch(page, /[↶↷]/);
   assert.match(page, /t\("action.undo"\)/);
   assert.match(page, /t\("action.redo"\)/);
   assert.match(page, /t\("action.review"\)/);
@@ -199,119 +192,38 @@ test("ships the browser engine and removes starter assets", async () => {
   assert.match(page, /setTurn\(nextTurn\)/);
   assert.match(page, /setIsStandardSetup\(false\)/);
   assert.match(page, /t\("msg.setCurrentStart"\)/);
-  // 3 处入口：对局面板、棋盘操作区、移动端摘要条「重新配置」菜单
-  assert.equal(page.match(/t\("action.resetFromCurrent"\)/g)?.length, 3);
+  // 退出推演后才能重新设置。
+  assert.equal(page.match(/t\("action.resetFromCurrent"\)/g)?.length, 1);
   assert.match(page, /startingPositionRef/);
   assert.match(useEngineSrc, /activeSearchFenRef/);
-  assert.match(page, /t\("select.return"\)/);
+  assert.match(pieceTraySrc, /t\("select.return"\)/);
   assert.match(pieceTraySrc, /className="tray-return-target"/);
-  assert.match(pieceTraySrc, /t\("tray.returnHint"\)/);
-  assert.match(page, /returnPieceToTray\(selectedSquare\)/);
+  assert.match(pieceTraySrc, /onReturnPiece\(selectedSquare\)/);
   assert.match(css, /\.tray-return-target\s*\{[\s\S]*?position:\s*absolute;[\s\S]*?inset:\s*0/);
   assert.match(page, /control-panel \$\{phase\}/);
   assert.match(page, /className="setup-config"/);
-  assert.match(css, /\.control-panel\.setup\s*\{[^}]*order:\s*2/);
-  assert.match(css, /\.control-panel\.playing,[\s\S]*?\.control-panel\.over\s*\{[^}]*order:\s*3/);
-  assert.match(css, /\.control-dashboard\s*\{\s*display:\s*none/);
-  assert.match(css, /\.board-dashboard\s*\{[\s\S]*?display:\s*block/);
-  // 移动端推演态：配置折叠为摘要条、教练聊天面板与棋盘共存（棋盘高度固定）、视口锁定
   assert.match(page, /data-phase=\{phase\}/);
-  assert.match(page, /className="config-summary-bar"/);
-  assert.match(page, /t\("summary.reconfig"\)/);
-  assert.match(page, /coach-open/);
-  assert.match(css, /\.config-summary-bar\s*\{\s*display:\s*none/);
+  assert.doesNotMatch(page, /config-summary-bar|summary.reconfig/);
+  assert.match(page, /t\("action.endPlay"\)/);
   assert.match(css, /\.coach-panel\[data-mode="pane"\]\.open/);
-  // 棋盘高度必须是 230–340px 的 clamp；现在经由 --board-user-height 变量
-  // （滑杆值）注入，clamp 是其回退默认值，两种写法都算满足
-  assert.match(css, /clamp\(230px,\s*33dvh,\s*340px\)/);
   assert.match(page, /className="board-resize"/);
-  assert.match(css, /@media \(max-width: 680px\) and \(min-height: 500px\)/);
-  assert.match(chessBoardSrc, /application\/board-square/);
-  assert.match(pieceTraySrc, /application\/board-square/);
+  assert.match(css, /var\(--board-user-height,/);
+  assert.match(chessBoardSrc, /application\/chess-piece/);
+  assert.match(pieceTraySrc, /application\/chess-piece/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
 });
 
-test("mobile layout stays within viewport and keeps touch targets usable", async () => {
-  const [page, css] = await Promise.all([
-    readFile(new URL("../app/page.tsx", import.meta.url), "utf8"),
-    readFile(new URL("../app/globals.css", import.meta.url), "utf8"),
-  ]);
-
-  // Mobile tray/piece grids must shrink instead of pinning a 40px+ min column.
-  const mobileBlock = css.match(/@media \(max-width: 680px\)\s*\{([\s\S]*?)\n\}\n/);
-  assert.ok(mobileBlock, "680px mobile block should exist");
-  const mobile = mobileBlock[1];
-  assert.doesNotMatch(
-    mobile,
-    /\.board-piece-tray \.piece-grid\s*\{[\s\S]*?minmax\(4[0-9]px/,
-    "mobile tray piece-grid must not pin a 40px+ min column",
-  );
-  assert.match(
-    mobile,
-    /\.board-piece-tray \.piece-grid\s*\{[\s\S]*?minmax\(0,\s*1fr\)/,
-    "mobile tray piece-grid must shrink with minmax(0, 1fr)",
-  );
-  assert.match(
-    mobile,
-    /\.piece-grid\s*\{[\s\S]*?minmax\(0,\s*1fr\)/,
-    "mobile piece-grid must shrink with minmax(0, 1fr)",
-  );
-
-  // Horizontal overflow is clamped at the root on mobile.
-  assert.match(mobile, /html, body\s*\{[\s\S]*?overflow-x:\s*hidden/);
-  assert.match(mobile, /\.app-shell\s*\{[\s\S]*?overflow-x:\s*hidden/);
-  assert.match(mobile, /\.app-shell\s*\{[\s\S]*?max-width:\s*100vw/);
-  assert.match(mobile, /\.workspace\s*\{[\s\S]*?overflow-x:\s*hidden/);
-  assert.match(mobile, /\.board-column\s*\{[\s\S]*?overflow-x:\s*hidden/);
-
-  // Compact setup: decorative english labels and hint copy hidden on mobile.
-  assert.match(mobile, /\.eyebrow\s*\{\s*display:\s*none/);
-  assert.match(mobile, /\.control-panel \.tiny-label\s*\{\s*display:\s*none/);
-  assert.match(mobile, /\.setup-config fieldset > p\s*\{\s*display:\s*none/);
-  assert.match(mobile, /\.chance-note\s*\{\s*display:\s*none/);
-  assert.match(mobile, /\.control-panel\.setup \.edit-hint-card\s*\{[\s\S]*?display:\s*none/);
-
-  // Setup order preserved: setup config above board, dashboard moved down; playing keeps board first.
-  assert.match(mobile, /\.control-panel\.setup\s*\{[\s\S]*?order:\s*1/);
-  assert.match(mobile, /\.board-column\s*\{[\s\S]*?order:\s*2/);
-  assert.match(mobile, /\.control-panel\.playing,[\s\S]*?order:\s*3/);
-  assert.match(mobile, /\.turn-options\s*\{[\s\S]*?grid-template-columns:\s*repeat\(2/);
-
-  // Winner + turn still render two clear options each.
-  assert.doesNotMatch(page, /name="winner"/);
-  assert.match(page, /className="board-primary-actions"/);
-  assert.match(page, /t\("action.aiStepFor",/);
-  assert.match(page, /name="turn"[\s\S]*?name="turn"/);
-
-  // AI think-time range, legality validation, and start button remain present.
-  assert.match(page, /type="range"/);
-  assert.match(page, /`validation \$\{setupError \? "warning" : "ok"\}`/);
-  assert.match(page, /className="start-button"/);
-
-  // Touch target floors (>= 40px) on mobile.
-  assert.match(mobile, /\.segmented label\s*\{[\s\S]*?min-height:\s*4[0-9]px/);
-  assert.match(mobile, /\.turn-options label > span\s*\{[\s\S]*?min-height:\s*4[0-9]px/);
-  assert.match(mobile, /\.history-action-row > button[\s\S]*?min-height:\s*4[0-9]px/);
-  assert.match(mobile, /\.position-reset-actions\.compact \.ghost-button\s*\{[\s\S]*?min-height:\s*4[0-9]px/);
-  assert.match(mobile, /\.start-button\s*\{[\s\S]*?min-height:\s*4[0-9]px/);
-
-  // 360px-class (390px breakpoint) still clamps and keeps targets >= 40px.
-  const narrowBlock = css.match(/@media \(max-width: 390px\)\s*\{([\s\S]*?)\n\}\n/);
-  assert.ok(narrowBlock, "390px narrow block should exist");
-  const narrow = narrowBlock[1];
-  assert.match(narrow, /\.app-shell\s*\{[\s\S]*?padding/);
-  assert.match(narrow, /\.hero-copy\s*\{\s*display:\s*none/);
-  assert.match(narrow, /\.control-panel\.setup \.control-heading\s*\{\s*display:\s*none/);
-  assert.match(narrow, /\.tray-piece\s*\{[\s\S]*?min-height:\s*4[0-9]px/);
-  assert.match(narrow, /\.segmented label\s*\{[\s\S]*?min-height:\s*4[0-9]px/);
-  assert.match(narrow, /\.start-button\s*\{[\s\S]*?min-height:\s*4[0-9]px/);
-
-  // Desktop layout structure preserved (no accidental clobber of base columns).
-  assert.match(css, /\.workspace\s*\{[\s\S]*?grid-template-columns:\s*minmax\(560px, 1fr\) minmax\(275px, 0\.42fr\)/);
-  assert.match(css, /\.board-piece-tray\s*\{[\s\S]*?grid-template-columns:\s*112px 1fr/);
-  assert.match(css, /\.board-piece-tray \.piece-grid\s*\{[\s\S]*?minmax\(46px, 1fr\)/);
-
-  // Flip button exposes an icon-only mode on the narrowest screens via a labelled span.
-  assert.match(page, /className="flip-label"/);
-  assert.match(narrow, /\.flip-label\s*\{\s*display:\s*none/);
+test("workspace stacks the same controls on phones and keeps touch targets usable", async () => {
+  const css = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.workspace\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\) var\(--panel-width\)/);
+  assert.match(css, /\.workspace\.with-coach\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\) var\(--panel-width\) min\(var\(--coach-width\)/);
+  const mobile = css.match(/@media \(max-width: 759px\)\s*\{([\s\S]*?)\n\}\n/)?.[1];
+  assert.ok(mobile);
+  assert.match(mobile, /\.workspace\s*\{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
+  assert.match(mobile, /\.board-column\s*\{[^}]*position: static/);
+  assert.match(mobile, /\.start-button, \.ai-step-button\s*\{[^}]*min-height: 44px/);
+  assert.match(css, /\.piece-grid\s*\{[^}]*repeat\(6, minmax\(0, 1fr\)\)/);
+  assert.match(css, /\.turn-options label > span, \.history-button,[^{]*\{[^}]*min-height: 42px/);
+  assert.match(css, /@media \(max-width: 390px\)[\s\S]*?\.tray-piece\s*\{ height: 42px/);
+  assert.match(css, /\.flip-label\s*\{ display: none/);
 });
