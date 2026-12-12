@@ -111,7 +111,7 @@ const zh: Record<string, string> = {
   "select.return": "放回棋子库",
   // edit hint
   "editHint.title": "摆棋提示",
-  "editHint.body": "棋子可自由挪动或放回棋子库，手机直接点按即可。",
+  "editHint.body": "点选棋子后点格子摆放，拖出棋盘即可移除",
   // setup config
   "config.winnerLegend": "希望哪方获胜？",
   "config.winnerHelp": "Stockfish 将控制这一方，并始终寻找最佳着法。",
@@ -135,6 +135,9 @@ const zh: Record<string, string> = {
   "validate.invalid": "当前摆法无法构成合法局面",
   // start button
   "start.label": "开始推演",
+  "start.white": "白先",
+  "start.black": "黑先",
+  "action.backToBoard": "返回摆棋",
   // play status
   "eval.label": "ENGINE EVALUATION",
   "eval.note": "白方视角 · 最近一次 AI 搜索评估",
@@ -431,7 +434,7 @@ const en: Record<string, string> = {
   "review.active": "Reviewing move {ply}/{total}",
   // control panel
   "panel.configLabel": "MATCH CONFIGURATION",
-  "panel.setupHeading": "Match setup",
+  "panel.setupHeading": "Settings",
   "panel.statusHeading": "Position status",
   // selection toolbar
   "select.selected": "Selected {square}",
@@ -440,13 +443,13 @@ const en: Record<string, string> = {
   "select.return": "Return to tray",
   // edit hint
   "editHint.title": "Setup tip",
-  "editHint.body": "Move pieces freely or return them to the tray — on mobile, just tap.",
+  "editHint.body": "Tap a piece and a square. Drag off to remove.",
   // setup config
   "config.winnerLegend": "Which side should win?",
   "config.winnerHelp": "Stockfish controls this side and always plays the best move.",
   "config.turnLegend": "Who moves first?",
-  "config.turnWhite": "White moves first",
-  "config.turnBlack": "Black moves first",
+  "config.turnWhite": "White first",
+  "config.turnBlack": "Black first",
   "config.timeLegend": "AI thinking time",
   "config.timeValue": "{seconds} s",
   "config.timeFast": "Fast",
@@ -464,6 +467,9 @@ const en: Record<string, string> = {
   "validate.invalid": "This arrangement is not a legal position",
   // start button
   "start.label": "Start analysis",
+  "start.white": "White",
+  "start.black": "Black",
+  "action.backToBoard": "Back to board",
   // play status
   "eval.label": "ENGINE EVALUATION",
   "eval.note": "White’s perspective · latest AI search",
@@ -661,7 +667,7 @@ const en: Record<string, string> = {
   "dash.aria": "Material and win chances for both sides",
   "dash.heading": "Win chances",
   "dash.materialDetails": "View material on both sides",
-  "autoReply.label": "Automatic AI replies",
+  "autoReply.label": "AI replies",
   "autoReply.side": "I play",
   "autoReply.hint": "AI plays the opposite side. Undo or review pauses replies until play resumes.",
   "dash.materialDelta": "Material delta {value}",

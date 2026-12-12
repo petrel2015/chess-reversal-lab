@@ -4,10 +4,20 @@ import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
 const bundle = await build({entryPoints:['tests/game-entry.tsx'], bundle:true, format:'iife', platform:'browser', jsx:'automatic', write:false, define:{'process.env.NODE_ENV':'"production"','process.env.NEXT_PUBLIC_BASE_PATH':'""'}});
 const tick = () => new Promise(r => setTimeout(r, 25));
-async function app(t, search='') {
+async function app(t, search='', { mobile = false } = {}) {
  const dom = new JSDOM('<div id="root"></div>', {url:'https://chess.test/'+search,runScripts:'dangerously',pretendToBeVisual:true});
  t.after(()=>dom.window.close());
  const w=dom.window; w.localStorage.setItem('locale','zh'); w.MessageChannel=undefined;
+ if (mobile) {
+   w.innerWidth = 390;
+   w.innerHeight = 844;
+   w.matchMedia = media => ({
+     media, matches: media.includes('max-width: 759px'),
+     addEventListener() {}, removeEventListener() {},
+   });
+   w.scrollTo = () => {};
+   w.HTMLElement.prototype.scrollIntoView = () => {};
+ }
  const commands=[]; let worker; let copied='';
  w.Worker=class { constructor(){worker={emit:data=>this.emit(data)};} postMessage(cmd){commands.push(cmd); if(cmd==='uci')setTimeout(()=>this.emit('uciok'),0); if(cmd==='isready')setTimeout(()=>this.emit('readyok'),0);} emit(data){this.onmessage?.({data});} terminate(){} };
  Object.defineProperty(w.navigator,'clipboard',{value:{writeText:async text=>{copied=text;}}});
@@ -132,6 +142,68 @@ test('address bar follows setup edits and removes stale parameters for invalid l
  await a.click('.setup-presets .ghost-button');
  assert.equal(a.d.querySelector('.share-board-button').disabled,true);
  assert.equal(new URL(a.w.location.href).searchParams.has('fen'),false);
+});
+
+test('mobile settings return to the unfinished board with the selected tray piece intact', async t => {
+  const { d, w, click } = await app(t, '', { mobile: true });
+  assert.equal(d.querySelector('main[data-setup-settings]'), null);
+  await click('[data-square="e1"]');
+  await click('.bottom .tray-return-target');
+  await click('.bottom .tray-piece:first-child');
+  await click('.open-setup-settings');
+  assert.ok(d.querySelector('main[data-setup-settings]'));
+  await click('.back-to-board');
+  assert.equal(d.querySelector('main[data-setup-settings]'), null);
+  assert.equal(d.querySelector('main').dataset.phase, 'setup');
+  assert.equal(d.querySelectorAll('.chessboard .board-piece').length, 31);
+  assert.equal(d.querySelector('[data-square="e1"] .board-piece'), null);
+  assert.ok(d.querySelector('.start-button').disabled);
+  assert.equal(new URL(w.location.href).searchParams.has('fen'), false);
+  assert.equal(d.querySelector('.bottom .tray-piece:first-child').getAttribute('aria-pressed'), 'true');
+  await click('[data-square="e1"]');
+  assert.ok(d.querySelector('[data-square="e1"] .board-piece'));
+  assert.equal(d.querySelector('.start-button').disabled, false);
+});
+
+test('mobile browser Back keeps the edited position, turn and time in the URL and in play', async t => {
+  const { d, w, click, move, commands } = await app(t, '', { mobile: true });
+  await move('e2', 'e4');
+  const placement = new URL(w.location.href).searchParams.get('fen').split(' ')[0];
+  await click('.open-setup-settings');
+  assert.ok(d.querySelector('main[data-setup-settings]'));
+  await click('input[name="turn"]:not(:checked)');
+  const slider = d.querySelector('.time-control input[type="range"]');
+  Object.getOwnPropertyDescriptor(w.HTMLInputElement.prototype, 'value').set.call(slider, '2400');
+  slider.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await tick();
+  w.history.back();
+  await tick();
+  assert.equal(d.querySelector('main[data-setup-settings]'), null);
+  assert.equal(d.querySelector('main').dataset.phase, 'setup');
+  const params = new URL(w.location.href).searchParams;
+  assert.equal(params.get('fen'), placement + ' b - - 0 1');
+  assert.equal(params.get('mt'), '2400');
+  await click('.start-button');
+  assert.equal(d.querySelector('main').dataset.phase, 'playing');
+  assert.equal(d.querySelector('.chance-side[data-turn]').dataset.side, 'b');
+  assert.ok(d.querySelector('[data-square="e4"] .board-piece'));
+  await click('.ai-step-button');
+  assert.ok(commands.includes('go movetime 2400'));
+});
+
+test('mobile settings focus the back button and return focus to the opener on Escape', async t => {
+  const { d, w, click } = await app(t, '', { mobile: true });
+  await click('.open-setup-settings');
+  assert.ok(d.activeElement.matches('.back-to-board'));
+  await click('.coach-entry');
+  d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await tick();
+  assert.equal(d.querySelector('.coach-panel.open'), null);
+  assert.ok(d.querySelector('main[data-setup-settings]'));
+  d.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await tick();
+  assert.equal(d.querySelector('main[data-setup-settings]'), null);
+  assert.ok(d.activeElement.matches('.open-setup-settings'));
 });
 
 test('auto-play takes the current side immediately and keeps it until cancelled on the other turn', async t => {

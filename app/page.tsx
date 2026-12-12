@@ -40,6 +40,7 @@ import { ChessBoard } from "./components/chess-board";
 import { DonateButton } from "./components/donate-button";
 import { LanguageToggle } from "./components/language-toggle";
 import { AiCoach, AiCoachEntry } from "./components/ai-coach";
+import { useSetupSettings } from "./lib/use-setup-settings";
 import { useMediaQuery } from "./lib/use-media-query";
 import type { CoachSnapshot } from "./lib/coach-prompt";
 
@@ -59,6 +60,11 @@ export default function Home() {
   const { t, locale } = useI18n();
   const [board, setBoard] = useState<BoardMap>(() => chessToBoard(new Chess()));
   const [phase, setPhase] = useState<Phase>("setup");
+  const settingUp = phase === "setup";
+  const mobile = useMediaQuery("(max-width: 759px)");
+  const landscapePhone = useMediaQuery("(max-width: 959px) and (max-height: 500px)");
+  const mobileSetup = settingUp && (mobile || landscapePhone);
+  const { settingsOpen, showSettings, closeSettings, entryRef, backRef } = useSetupSettings(mobileSetup);
   const [turn, setTurn] = useState<Color>("w");
   const [selectedPiece, setSelectedPiece] = useState<Piece | null>(null);
   const [selectedSquare, setSelectedSquare] = useState<Square | null>(null);
@@ -504,7 +510,7 @@ export default function Home() {
     if (!game) ["fen", "m", "w", "mt"].forEach((key) => url.searchParams.delete(key));
     const next = game ? buildShareUrl(url.href, game) : url.href;
     if (next !== window.location.href) window.history.replaceState(window.history.state, "", next);
-  }, [urlReady, phase, board, turn, isStandardSetup, setupError, moves, moveTime]);
+  }, [urlReady, phase, board, turn, isStandardSetup, setupError, moves, moveTime, settingsOpen]);
 
   const copyShareLink = useCallback(
     async (game: SharedGame) => {
@@ -932,14 +938,12 @@ export default function Home() {
     setMessage(t("msg.returnedToTray", { color: t(colorKey(piece.color)), name: t(pieceKey(piece.type)) }));
   };
 
-  const settingUp = phase === "setup";
-  const mobile = useMediaQuery("(max-width: 759px)");
   const topbarRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const header = topbarRef.current;
     const board = boardRef.current;
-    if (!mobile || !header || !board) return;
+    if (!mobile || settingsOpen || !header || !board) return;
 
     // Starting or resetting from below the fold should leave the entire board visible.
     if (board.getBoundingClientRect().top < 0) board.scrollIntoView({ block: "start" });
@@ -970,7 +974,7 @@ export default function Home() {
       window.removeEventListener("scrollend", settleHeader);
       header.removeAttribute("data-hidden");
     };
-  }, [mobile, settingUp]);
+  }, [mobile, settingUp, settingsOpen]);
 
   const shareButton = (
     <button className="share-board-button" disabled={settingUp && Boolean(setupError)}
@@ -995,6 +999,31 @@ export default function Home() {
     </button>
   );
 
+  const coachEntry = (
+    <AiCoachEntry
+      open={coachOpen}
+      docked={coachDocked}
+      onToggle={() => setCoachOpen((value) => !value)}
+    />
+  );
+
+  const boardSize = (
+    <div className="board-resize">
+      <label>
+        <span>
+          {t("resize.label")}
+          {boardHeight !== null && <output>{boardHeight} px</output>}
+        </span>
+        <input className="range" type="range" min={BOARD_HEIGHT_MIN} max={BOARD_HEIGHT_MAX} step={5}
+          value={boardHeight ?? BOARD_HEIGHT_MAX} aria-label={t("resize.aria")}
+          onChange={(event) => changeBoardHeight(Number(event.target.value))} />
+      </label>
+      <button className="ghost-button" disabled={boardHeight === null} onClick={() => changeBoardHeight(null)}>
+        {t("resize.auto")}
+      </button>
+    </div>
+  );
+
   const shareResult = (
     <>
       {shareFeedback && <div className="share-feedback" role="status">{shareFeedback}</div>}
@@ -1014,42 +1043,51 @@ export default function Home() {
   );
 
   return (
-    <main className="app-shell" data-phase={phase} data-engine={engineState}>
+    <main className="app-shell" data-phase={phase} data-engine={engineState} data-setup-settings={settingsOpen || undefined}>
       <header ref={topbarRef} className="topbar">
-        <a className="brand" href="#" aria-label={t("brand.homeAria")}>
-          <span className="brand-mark"><PieceArt piece={{ color: "b", type: "n" }} className="brand-piece" /></span>
-          <span>
-            <strong>{t("brand.name")}</strong>
-            <small>{t("brand.tagline")}</small>
-          </span>
-        </a>
-        {settingUp ? (
+        {settingsOpen ? (
           <>
-            <h1>{t("hero.titleLead")}<em>{t("hero.titleEm")}</em></h1>
-            <div className="topbar-tools">
-              <div className="engine-pill" data-state={engineState}>
-                <span className="pulse" />
-                {engineState === "loading" && t("engine.loading")}
-                {engineState === "ready" && t("engine.ready")}
-                {engineState === "thinking" && t("engine.thinking")}
-                {engineState === "error" && t("engine.error")}
-              </div>
-              <LanguageToggle />
-              <AiCoachEntry
-                open={coachOpen}
-                docked={coachDocked}
-                onToggle={() => setCoachOpen((value) => !value)}
-              />
-            </div>
+            <button type="button" className="back-to-board" ref={backRef} onClick={closeSettings}>
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                <path d="m15 5-7 7 7 7" />
+              </svg>
+              {t("action.backToBoard")}
+            </button>
+            <LanguageToggle />
           </>
         ) : (
-          <button type="button" className="game-more" aria-haspopup="dialog"
-            onClick={() => {
-              gameDialogRef.current?.showModal();
-              alignMoveStrip();
-            }}>
-            {t("action.more")}
-          </button>
+          <>
+            <a className="brand" href="#" aria-label={t("brand.homeAria")}>
+              <span className="brand-mark"><PieceArt piece={{ color: "b", type: "n" }} className="brand-piece" /></span>
+              <span>
+                <strong>{t("brand.name")}</strong>
+                <small>{t("brand.tagline")}</small>
+              </span>
+            </a>
+            {settingUp ? (
+              <>
+                <h1>{t("hero.titleLead")}<em>{t("hero.titleEm")}</em></h1>
+                <div className="topbar-tools">
+                  <div className="engine-pill" data-state={engineState}>
+                    <span className="pulse" />
+                    {engineState === "loading" && t("engine.loading")}
+                    {engineState === "ready" && t("engine.ready")}
+                    {engineState === "thinking" && t("engine.thinking")}
+                    {engineState === "error" && t("engine.error")}
+                  </div>
+                  {!mobileSetup && <><LanguageToggle />{coachEntry}</>}
+                </div>
+              </>
+            ) : (
+              <button type="button" className="game-more" aria-haspopup="dialog"
+                onClick={() => {
+                  gameDialogRef.current?.showModal();
+                  alignMoveStrip();
+                }}>
+                {t("action.more")}
+              </button>
+            )}
+          </>
         )}
       </header>
 
@@ -1057,27 +1095,30 @@ export default function Home() {
         style={{ "--coach-width": `${coachWidth}px` } as CSSProperties}
         className={`workspace${coachOpen && coachDocked ? " with-coach" : ""}`}
       >
-        <div className="board-column" ref={boardRef}
-          style={boardHeight === null ? undefined : { "--board-user-height": `${boardHeight}px` } as CSSProperties}
-        >
-          <ChessBoard
-            shownRanks={shownRanks}
-            shownFiles={shownFiles}
-            displayBoard={displayBoard}
-            selectedSquare={selectedSquare}
-            displayLastMove={displayLastMove}
-            legalTargets={legalTargets}
-            phase={phase}
-            reviewPly={reviewPly}
-            onSquareClick={handleSquareClick}
-            onReturnPiece={returnPieceToTray}
-            onMoveSetupPiece={moveSetupPiece}
-            onPlacePiece={placePiece}
-          />
-        </div>
+        {!settingsOpen && (
+          <div className="board-column" ref={boardRef}
+            style={boardHeight === null ? undefined : { "--board-user-height": `${boardHeight}px` } as CSSProperties}
+          >
+            <ChessBoard
+              shownRanks={shownRanks}
+              shownFiles={shownFiles}
+              displayBoard={displayBoard}
+              selectedSquare={selectedSquare}
+              displayLastMove={displayLastMove}
+              legalTargets={legalTargets}
+              phase={phase}
+              reviewPly={reviewPly}
+              onSquareClick={handleSquareClick}
+              onReturnPiece={returnPieceToTray}
+              onMoveSetupPiece={moveSetupPiece}
+              onPlacePiece={placePiece}
+            />
+          </div>
+        )}
 
         <aside className={`control-panel ${phase}`}>
-          {(settingUp || reviewPly !== null || phase === "over") && (
+          {settingsOpen && <h1 className="settings-title">{t("panel.setupHeading")}</h1>}
+          {((settingUp && !mobileSetup) || reviewPly !== null || phase === "over") && (
             <div className="turn-banner">
               <div role="status" lang={locale}>
                 <h2>{settingUp ? t("turn.setup") : reviewPly !== null ? t("action.review") : t("turn.over")}</h2>
@@ -1098,81 +1139,119 @@ export default function Home() {
 
           {settingUp ? (
             <div className="setup-config">
-              <div className="setup-presets" role="group" aria-label={t("preset.title")}>
-                <button className="ghost-button" onClick={reset}>{t("preset.empty")}</button>
-                <button className="standard-setup-button" onClick={loadStandardPosition}>
-                  <PieceArt piece={{ color: "b", type: "p" }} className="preset-piece" />
-                  {t("preset.standard")}
-                </button>
-              </div>
+              {!settingsOpen && (
+                <>
+                  <div className="setup-presets" role="group" aria-label={t("preset.title")}>
+                    <button className="ghost-button" onClick={reset}>{t("preset.empty")}</button>
+                    <button className="standard-setup-button" onClick={loadStandardPosition}>
+                      <PieceArt piece={{ color: "b", type: "p" }} className="preset-piece" />
+                      {t("preset.standard")}
+                    </button>
+                    {mobileSetup && flipButton}
+                  </div>
 
-              <div className="piece-trays">
-                {([topTrayColor, bottomTrayColor]).map((color, index) => (
-                  <PieceTray
-                    key={color}
-                    color={color}
-                    placement={index === 0 ? "top" : "bottom"}
-                    phase={phase}
-                    selectedSquare={selectedSquare}
-                    board={board}
-                    selectedPiece={selectedPiece}
-                    counts={counts}
-                    onSelectPiece={setSelectedPiece}
-                    onClearSelection={() => setSelectedSquare(null)}
-                    onReturnPiece={returnPieceToTray}
-                    onMessage={setMessage}
-                  />
-                ))}
-              </div>
+                  <div className="piece-trays">
+                    {([topTrayColor, bottomTrayColor]).map((color, index) => (
+                      <PieceTray
+                        key={color}
+                        color={color}
+                        placement={index === 0 ? "top" : "bottom"}
+                        phase={phase}
+                        selectedSquare={selectedSquare}
+                        board={board}
+                        selectedPiece={selectedPiece}
+                        counts={counts}
+                        onSelectPiece={setSelectedPiece}
+                        onClearSelection={() => setSelectedSquare(null)}
+                        onReturnPiece={returnPieceToTray}
+                        onMessage={setMessage}
+                      />
+                    ))}
+                  </div>
+                </>
+              )}
 
-              <fieldset>
-                <legend className="sr-only">{t("config.turnLegend")}</legend>
-                <div className="turn-options">
-                  <label>
-                    <input type="radio" name="turn" checked={turn === "w"} onChange={() => setTurn("w")} />
-                    <span><i className="turn-dot w" />{t("config.turnWhite")}</span>
+              {(!mobileSetup || settingsOpen) && (
+                <>
+                  <fieldset>
+                    <legend className={settingsOpen ? "settings-label" : "sr-only"}>{t("config.turnLegend")}</legend>
+                    <div className="turn-options">
+                      <label>
+                        <input type="radio" name="turn" checked={turn === "w"} onChange={() => setTurn("w")} />
+                        <span><i className="turn-dot w" />{t("config.turnWhite")}</span>
+                      </label>
+                      <label>
+                        <input type="radio" name="turn" checked={turn === "b"} onChange={() => setTurn("b")} />
+                        <span><i className="turn-dot b" />{t("config.turnBlack")}</span>
+                      </label>
+                    </div>
+                  </fieldset>
+                  <div className="auto-reply-controls">
+                    <label className="auto-reply-toggle" title={t("autoReply.hint")}>
+                      <input type="checkbox" role="switch" checked={autoReply}
+                        onChange={(event) => setAutoReply(event.target.checked)} />
+                      {t("autoReply.label")}
+                    </label>
+                    <label>{t("autoReply.side")}
+                      <select value={humanSide} disabled={!autoReply} aria-label={t("autoReply.side")}
+                        onChange={(event) => setHumanSide(event.target.value as Color)}>
+                        <option value="w">{t("side.white")}</option>
+                        <option value="b">{t("side.black")}</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label className="time-control">
+                    <span>{t("config.timeLegend")}</span>
+                    <input className="range" type="range" min="400" max="3000" step="200" value={moveTime}
+                      onChange={(event) => setMoveTime(Number(event.target.value))} />
+                    <output>{t("config.timeValue", { seconds: (moveTime / 1000).toFixed(1) })}</output>
                   </label>
-                  <label>
-                    <input type="radio" name="turn" checked={turn === "b"} onChange={() => setTurn("b")} />
-                    <span><i className="turn-dot b" />{t("config.turnBlack")}</span>
-                  </label>
+                  {settingsOpen && boardSize}
+                  <div className={`validation ${setupError ? "warning" : "ok"}`} role="status">
+                    <span aria-hidden="true">{setupError ? "!" : "✓"}</span>
+                    {setupError ? t(setupError) : t("validate.ok")}
+                  </div>
+                </>
+              )}
+              {settingsOpen ? (
+                <div className="settings-actions">
+                  {shareButton}
+                  {coachEntry}
                 </div>
-              </fieldset>
-              <div className="auto-reply-controls">
-                <label className="auto-reply-toggle" title={t("autoReply.hint")}>
-                  <input type="checkbox" role="switch" checked={autoReply}
-                    onChange={(event) => setAutoReply(event.target.checked)} />
-                  {t("autoReply.label")}
-                </label>
-                <label>{t("autoReply.side")}
-                  <select value={humanSide} disabled={!autoReply} aria-label={t("autoReply.side")}
-                    onChange={(event) => setHumanSide(event.target.value as Color)}>
-                    <option value="w">{t("side.white")}</option>
-                    <option value="b">{t("side.black")}</option>
-                  </select>
-                </label>
-              </div>
-              <label className="time-control">
-                {t("config.timeLegend")}
-                <input className="range" type="range" min="400" max="3000" step="200" value={moveTime}
-                  onChange={(event) => setMoveTime(Number(event.target.value))} />
-                <output>{t("config.timeValue", { seconds: (moveTime / 1000).toFixed(1) })}</output>
-              </label>
-
-              <div className={`validation ${setupError ? "warning" : "ok"}`} role="status">
-                <span aria-hidden="true">{setupError ? "!" : "✓"}</span>
-                {setupError ? t(setupError) : t("validate.ok")}
-              </div>
-              <div className="board-primary-actions">
-                <button
-                  className="start-button"
-                  disabled={Boolean(setupError) || engineState === "loading" || engineState === "error"}
-                  onClick={startGame}
-                >
-                  {t("start.label")} <span>→</span>
-                </button>
-                {shareButton}
-              </div>
+              ) : (
+                <div className="board-primary-actions">
+                  <button
+                    className="start-button"
+                    disabled={Boolean(setupError) || engineState === "loading" || engineState === "error"}
+                    onClick={startGame}
+                  >
+                    {t("start.label")}
+                    {mobileSetup ? (
+                      <small className="start-side">
+                        <PieceArt piece={{ color: turn, type: "p" }} className="start-piece" />
+                        {t(turn === "w" ? "start.white" : "start.black")}
+                      </small>
+                    ) : <span>→</span>}
+                  </button>
+                  {mobileSetup ? (
+                    <button className="open-setup-settings ghost-button" ref={entryRef} onClick={showSettings}>
+                      <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="1.8"
+                        fill="none" strokeLinecap="round" aria-hidden="true">
+                        <path d="M3 7h3m6 0h9M3 17h9m6 0h3" />
+                        <circle cx="9" cy="7" r="3" /><circle cx="15" cy="17" r="3" />
+                      </svg>
+                      {t("panel.setupHeading")}
+                    </button>
+                  ) : shareButton}
+                </div>
+              )}
+              {mobileSetup && !settingsOpen && (
+                <small className="setup-notice" role="status" data-warning={Boolean(setupError) || undefined}>
+                  {setupError ? t(setupError) : message === t("msg.loadedStandard") || message === t("msg.loadedStandardFull")
+                    ? t("editHint.body")
+                    : message}
+                </small>
+              )}
             </div>
           ) : (
             <div className="board-controls">
@@ -1214,10 +1293,11 @@ export default function Home() {
             </div>
           )}
 
-          {settingUp ? (
+          {settingUp && (!mobileSetup || settingsOpen) && (
             <>
               {shareResult}
               <section className="board-insights">
+                {settingsOpen && <h2 className="settings-label">{t("panel.statusHeading")}</h2>}
                 <PositionDashboard
                   dashboardCounts={dashboardCounts}
                   materialDelta={materialDelta}
@@ -1226,18 +1306,10 @@ export default function Home() {
                 </PositionDashboard>
               </section>
 
-              <div className="board-resize">
-                <label>{t("resize.label")}
-                  <input className="range" type="range" min={BOARD_HEIGHT_MIN} max={BOARD_HEIGHT_MAX} step={5}
-                    value={boardHeight ?? BOARD_HEIGHT_MAX} aria-label={t("resize.aria")}
-                    onChange={(event) => changeBoardHeight(Number(event.target.value))} />
-                </label>
-                <button className="ghost-button" disabled={boardHeight === null} onClick={() => changeBoardHeight(null)}>
-                  {t("resize.auto")}
-                </button>
-              </div>
+              {!settingsOpen && boardSize}
             </>
-          ) : (
+          )}
+          {!settingUp && (
             <dialog ref={gameDialogRef} className="game-dialog" aria-label={t("action.more")}>
               <div className="game-dialog-heading">
                 <strong>{t("action.more")}</strong>
@@ -1287,7 +1359,7 @@ export default function Home() {
 
         <AiCoach
           snapshot={coachSnapshot}
-          open={coachOpen}
+          open={coachOpen && (!mobileSetup || settingsOpen)}
           docked={coachDocked}
           onClose={() => setCoachOpen(false)}
           settingsLocked={!settingUp}
@@ -1297,7 +1369,7 @@ export default function Home() {
         />
       </section>
 
-      {settingUp && (
+      {settingUp && (!mobileSetup || settingsOpen) && (
         <footer>
           <div className="footer-meta">
             <span>{t("footer.note")}</span>
